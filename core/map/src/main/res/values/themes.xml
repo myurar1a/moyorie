@@ -1,0 +1,6 @@
+<resources>
+    <!-- Shared theme used by both MainActivity and Service-hosted overlay ContextThemeWrapper -->
+    <style name="Theme.Moyorie" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

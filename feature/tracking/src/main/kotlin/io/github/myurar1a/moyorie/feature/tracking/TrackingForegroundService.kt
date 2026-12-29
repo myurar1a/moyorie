@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -28,6 +29,7 @@ import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.TrackingState
+import io.github.myurar1a.moyorie.feature.tracking.overlay.OverlayController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,6 +64,7 @@ class TrackingForegroundService : Service() {
     @Inject lateinit var trackingStateHolder: TrackingStateHolder
     @Inject lateinit var foregroundAppMonitor: ForegroundAppMonitor
     @Inject lateinit var ttsController: TrackingTtsController
+    @Inject lateinit var overlayController: OverlayController
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var locationStreamJob: Job? = null
@@ -76,11 +79,15 @@ class TrackingForegroundService : Service() {
     private var isAudioHardeningRestricted: Boolean = false
     private var currentSettings: AppSettings = AppSettings()
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                foregroundAppMonitor.onScreenOff()
-                trackingStateHolder.update { it.copy(isSuppressedByForegroundApp = false) }
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    foregroundAppMonitor.onScreenOff()
+                    overlayController.onScreenOff()
+                    trackingStateHolder.update { it.copy(isSuppressedByForegroundApp = false) }
+                }
+                Intent.ACTION_SCREEN_ON -> overlayController.onScreenOn()
             }
         }
     }
@@ -88,11 +95,18 @@ class TrackingForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         TrackingNotifications.ensureChannels(this)
-        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        registerReceiver(screenReceiver, filter)
         screenReceiverRegistered = true
         serviceScope.launch {
             appSettingsDataStore.settings.collect { settings ->
                 currentSettings = settings
+                if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped) {
+                    overlayController.syncMiniHud(this@TrackingForegroundService, settings)
+                }
             }
         }
         // Idle startup VACUUM check if pending count already exceeded 10,000.
@@ -146,12 +160,28 @@ class TrackingForegroundService : Service() {
         locationStreamJob?.cancel()
         locationStreamJob = null
         if (screenReceiverRegistered) {
-            runCatching { unregisterReceiver(screenOffReceiver) }
+            runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
         }
+        overlayController.detachAll(this)
         ttsController.shutdown()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlayController.onConfigurationChanged(this)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        overlayController.onLowMemory()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        overlayController.onTrimMemory(level)
     }
 
     private fun startTracking(trigger: StartTrigger) {
@@ -241,6 +271,7 @@ class TrackingForegroundService : Service() {
                 )
             }
         }
+        overlayController.detachAll(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -354,6 +385,15 @@ class TrackingForegroundService : Service() {
                     distinctAccessNotification = settings.distinctAccessNotification,
                     silent = suppressed,
                 )
+                if (settings.bannerOverlayEnabled) {
+                    overlayController.showBanner(
+                        serviceContext = this,
+                        nearest = nearest,
+                        isAccessed = isAccessed,
+                        isTargetAlert = false,
+                        durationSec = settings.bannerDurationSec,
+                    )
+                }
                 if (TtsSpeechPolicy.shouldSpeakNearestStation(
                         settings = settings,
                         isAccessed = isAccessed,
@@ -422,6 +462,15 @@ class TrackingForegroundService : Service() {
                     effectiveRadiusMeters = effectiveRadius,
                     silent = suppressed,
                 )
+                if (settings.bannerOverlayEnabled) {
+                    overlayController.showBanner(
+                        serviceContext = this,
+                        nearest = nearby,
+                        isAccessed = userDao.getActiveAccess(station.stationId) != null,
+                        isTargetAlert = true,
+                        durationSec = settings.bannerDurationSec,
+                    )
+                }
                 if (TtsSpeechPolicy.shouldSpeakTargetAlert(
                         settings = settings,
                         isAudioHardeningRestricted = isAudioHardeningRestricted,

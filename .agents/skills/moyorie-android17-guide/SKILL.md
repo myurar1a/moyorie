@@ -34,7 +34,8 @@ description: モヨリー（moyorie）固有の実装地雷回避ガイド。And
   - `encoded_coords`（Google Encoded Polyline）は **`\` を含む** ため、SQLite 保存時は必ず Room のパラメータバインドを使用し、文字列連結SQLを禁止する。
   - ETL は `raw.githubusercontent.com` の `latest_info*.json` ＋ タグ固定 `v{version}/out/{main|extra}/json.zip`（`ZipInputStream`）＋ `v{version}/src/company.csv`（ベストエフォート）を使用する（詳細は `docs/01_station_db_mapping.md`）。
 - **アトミック置換**：
-  - `StationDatabaseHolder` の `ReadWriteLock` で **全DAO読み取りクエリを `ReadLock` 保護**。
+  - **`ReentrantReadWriteLock` / `ReentrantLock` を `suspend` 関数越しに保持しないこと**（再開時のスレッド切替で `IllegalMonitorStateException` クラッシュを起こすため、`kotlinx.coroutines.sync.Mutex` 系を使用）。
+  - `StationDatabaseHolder` の `Mutex` で **全DAO読み取りクエリとスワップを排他保護**。
   - スワップ時は `WriteLock` 取得 → `close()` → **旧 `station.db-wal` / `-shm` / `-journal` を全削除** → `station_staging.db` をリネーム置換 → 再オープン → `StationDataVersionFlow` 発行。
 - **`UserDatabase` 論理削除規約**：
   - 通常系クエリはすべて `WHERE is_deleted = 0`。
@@ -50,6 +51,7 @@ description: モヨリー（moyorie）固有の実装地雷回避ガイド。And
 ## 5. MapLibre 16KB / Service内オーバーレイ / ダークテーマ
 - MapLibre Native 11.13.x 以降（現行 `13.8.1`）、`jniLibs.useLegacyPackaging = false`。
 - **Vulkan デフォルト留意**：MapLibre `13.8.1` は Vulkan バックエンドがデフォルト。Phase 4 のミニHUD `textureMode(true)` 実機検証時に表示・クラッシュ不具合が出た場合は `android-sdk-opengl` 切替を検討する。
+- **`MapLibre.getInstance(context.applicationContext)` は必ず `HttpRequestUtil.setOkHttpClient()` や `MapView` 生成より先に呼ぶこと**（順序逆転は `HttpRequestImpl.<clinit>` で `MapLibreConfigurationException` クラッシュを起こす）。
 - `HttpRequestUtil.setOkHttpClient(...)` で固有 `User-Agent: Moyorie/<ver> (...)` を必ず設定。
 - **`android:forceDarkAllowed="false"`** を設定し、`isDarkTheme` と地図スタイルを明示同期。
 - **Service内オーバーレイ必須パターン**：

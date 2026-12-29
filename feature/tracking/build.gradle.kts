@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt.android)
 }
@@ -10,6 +11,10 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
+    }
+
+    buildFeatures {
+        compose = true
     }
 
     compileOptions {
@@ -28,9 +33,14 @@ dependencies {
     api(project(":core:database"))
     api(project(":core:engine"))
     api(project(":core:location"))
-    implementation(project(":core:map"))
+    api(project(":core:map"))
     implementation(project(":core:privilege"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.maplibre.android.sdk)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 

@@ -6,50 +6,56 @@ import androidx.room.RoomDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
 /**
- * Thread-safe owner of [StationDatabase] (`JournalMode.TRUNCATE`).
- * ALL DAO read queries MUST go through [withReadLock] so atomic file swaps never race readers.
+ * Thread- and coroutine-safe owner of [StationDatabase] (`JournalMode.TRUNCATE`).
+ *
+ * Uses a single [kotlinx.coroutines.sync.Mutex] so holding the lock across `suspend` points
+ * and resuming on a different thread never throws `IllegalMonitorStateException` (unlike
+ * `ReentrantReadWriteLock` / `ReentrantLock`).
  */
 class StationDatabaseHolder(
     private val context: Context,
     private val dbFile: File = context.getDatabasePath(StationDatabase.DB_NAME),
     private val seedAssetPath: String? = null,
 ) {
-    private val rwLock = ReentrantReadWriteLock()
+    private val dbMutex = Mutex()
+    @Volatile
     private var database: StationDatabase = openDatabase(dbFile, seedAssetPath)
 
     private val _stationDataVersion = MutableStateFlow(0L)
     val stationDataVersion: StateFlow<Long> = _stationDataVersion.asStateFlow()
 
-    fun <T> withReadLock(block: (StationDao) -> T): T = rwLock.read {
-        block(database.stationDao())
-    }
-
-    suspend fun <T> withReadLockSuspend(block: suspend (StationDao) -> T): T {
-        rwLock.readLock().lock()
-        return try {
+    suspend fun <T> withReadLockSuspend(block: suspend (StationDao) -> T): T =
+        dbMutex.withLock {
             block(database.stationDao())
-        } finally {
-            rwLock.readLock().unlock()
         }
-    }
 
-    fun quickCheck(): String = rwLock.read {
-        database.quickCheck()
-    }
+    fun <T> withReadLock(block: (StationDao) -> T): T =
+        runBlocking {
+            dbMutex.withLock {
+                block(database.stationDao())
+            }
+        }
+
+    fun quickCheck(): String =
+        runBlocking {
+            dbMutex.withLock {
+                database.quickCheck()
+            }
+        }
 
     /**
-     * Validates a staged DB file and atomically swaps it into place under [rwLock].write.
+     * Validates a staged DB file and atomically swaps it into place under [dbMutex].
      * Deletes any stale `-wal`, `-shm`, or `-journal` sidecars before renaming.
      */
     suspend fun swapFromStaging(stagingFile: File) {
         validateStagingFile(stagingFile)
-        rwLock.write {
+        dbMutex.withLock {
             database.close()
             deleteSidecars(dbFile)
             deleteSidecars(stagingFile)
@@ -64,8 +70,12 @@ class StationDatabaseHolder(
         _stationDataVersion.value += 1L
     }
 
-    fun close() = rwLock.write {
-        database.close()
+    fun close() {
+        runBlocking {
+            dbMutex.withLock {
+                database.close()
+            }
+        }
     }
 
     private suspend fun validateStagingFile(stagingFile: File) {

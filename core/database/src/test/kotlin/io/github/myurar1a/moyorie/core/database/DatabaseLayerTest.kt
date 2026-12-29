@@ -28,8 +28,13 @@ import io.github.myurar1a.moyorie.core.model.DbMetadata
 import io.github.myurar1a.moyorie.core.model.HudAnchorEdge
 import io.github.myurar1a.moyorie.core.model.Station
 import io.github.myurar1a.moyorie.core.model.TrackingState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -377,5 +382,65 @@ class DatabaseLayerTest {
         val preview = importer.preview(cp932Bytes)
         assertEquals("MS932", preview.charsetName)
         assertEquals("函館", preview.rows[1][0])
+    }
+
+    @Test
+    fun stationDatabaseHolderHandlesCrossThreadSuspendReadsAndConcurrentSwap() = runTest {
+        val dbDir = tempFolder.newFolder("concurrent_dbs")
+        val stationFile = File(dbDir, "station.db")
+        val holder = StationDatabaseHolder(context, dbFile = stationFile)
+        try {
+            // Seed initial station DB v1
+            val staging1 = File(dbDir, "staging_v1.db")
+            StationDatabaseHolder.openStagingBuilder(context, staging1).let { s ->
+                s.stationDao().replaceAll(
+                    metadata = DbMetadataEntity(1, "v1", null, "repo", "CC BY-SA 4.0", 1, 0, 1, 1L),
+                    lines = listOf(LineEntity("1", "11101", "線1", "せん1", null, null, 1, 1, 0)),
+                    stations = listOf(StationEntity("1", "1110101", null, "駅1", "えき1", "駅1 えき1", 41.7, 140.7, 1, 1, 0, "1", "線1", 1)),
+                    stationLines = listOf(StationLineEntity("1", "1", 0, 0)),
+                    polylines = emptyList(),
+                )
+                s.close()
+            }
+            holder.swapFromStaging(staging1)
+
+            // Prepare v2 staging file before launching concurrent readers + writer swap
+            val staging2 = File(dbDir, "staging_v2.db")
+            StationDatabaseHolder.openStagingBuilder(context, staging2).let { s ->
+                s.stationDao().replaceAll(
+                    metadata = DbMetadataEntity(1, "v2", null, "repo", "CC BY-SA 4.0", 1, 0, 1, 2L),
+                    lines = listOf(LineEntity("1", "11101", "線1", "せん1", null, null, 1, 1, 0)),
+                    stations = listOf(StationEntity("1", "1110101", null, "駅1改", "えき1", "駅1改 えき1", 41.7, 140.7, 1, 1, 0, "1", "線1", 1)),
+                    stationLines = listOf(StationLineEntity("1", "1", 0, 0)),
+                    polylines = emptyList(),
+                )
+                s.close()
+            }
+
+            // Force suspension & thread switches across Dispatchers.Default and Dispatchers.IO
+            val jobs = (0 until 12).map { idx ->
+                async(if (idx % 2 == 0) Dispatchers.Default else Dispatchers.IO) {
+                    repeat(5) {
+                        val tag = holder.withReadLockSuspend { dao ->
+                            yield()
+                            withContext(Dispatchers.Default) {
+                                yield()
+                                dao.getMetadata()?.versionTag
+                            }
+                        }
+                        assertTrue(tag == "v1" || tag == "v2")
+                    }
+                }
+            }
+            val swapJob = async(Dispatchers.IO) {
+                holder.swapFromStaging(staging2)
+            }
+            (jobs + swapJob).awaitAll()
+
+            assertEquals("v2", holder.withReadLockSuspend { it.getMetadata()?.versionTag })
+            assertEquals("ok", holder.quickCheck())
+        } finally {
+            holder.close()
+        }
     }
 }

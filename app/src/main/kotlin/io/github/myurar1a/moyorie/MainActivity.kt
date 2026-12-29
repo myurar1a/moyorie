@@ -3,154 +3,171 @@ package io.github.myurar1a.moyorie
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
-import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
-import io.github.myurar1a.moyorie.core.location.LocationSource
-import io.github.myurar1a.moyorie.core.map.MapRenderer
-import io.github.myurar1a.moyorie.core.model.AppSettings
+import io.github.myurar1a.moyorie.core.database.backup.BackupRestoreMode
+import io.github.myurar1a.moyorie.core.database.backup.MoyorieBackupV1
+import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
-import io.github.myurar1a.moyorie.core.privilege.PrivilegeExecutor
-import io.github.myurar1a.moyorie.core.updater.AppUpdater
+import io.github.myurar1a.moyorie.feature.home.HomeScreen
+import io.github.myurar1a.moyorie.feature.home.HomeViewModel
+import io.github.myurar1a.moyorie.feature.records.RecordsScreen
+import io.github.myurar1a.moyorie.feature.records.RecordsViewModel
+import io.github.myurar1a.moyorie.feature.settings.SettingsScreen
+import io.github.myurar1a.moyorie.feature.settings.SettingsViewModel
 import io.github.myurar1a.moyorie.feature.tracking.StartTrigger
 import io.github.myurar1a.moyorie.feature.tracking.TrackingForegroundService
-import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/**
- * Temporary Phase 3 verification shell exposing Start/Pause/Resume/Stop, nearest-station readout,
- * and TTS toggle + test utterance trigger inside the running location-only FGS.
- * Production 3-tab UI will be built in Phase 4.
- */
+private enum class TopTab(val route: String, val label: String, val symbol: String) {
+    HOME("home", "探索", "◎"),
+    RECORDS("records", "記録", "≡"),
+    SETTINGS("settings", "設定", "⚙"),
+}
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    @Inject lateinit var locationSource: LocationSource
-    @Inject lateinit var mapRenderers: Set<@JvmSuppressWildcards MapRenderer>
-    @Inject lateinit var privilegeExecutor: PrivilegeExecutor
-    @Inject lateinit var appUpdater: AppUpdater
-    @Inject lateinit var trackingStateHolder: TrackingStateHolder
-    @Inject lateinit var appSettingsDataStore: AppSettingsDataStore
+    @Inject
+    lateinit var trackingStateHolder: TrackingStateHolder
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val engines = mapRenderers.map { it.engine.name }.sorted().joinToString(", ")
 
         setContent {
-            val snapshot by trackingStateHolder.snapshot.collectAsStateWithLifecycle()
-            val settings by appSettingsDataStore.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
-            val scope = rememberCoroutineScope()
+            val homeVm: HomeViewModel = hiltViewModel()
+            val recordsVm: RecordsViewModel = hiltViewModel()
+            val settingsVm: SettingsViewModel = hiltViewModel()
 
-            val permissionLauncher = rememberLauncherForActivityResult(
+            val homeState by homeVm.uiState.collectAsStateWithLifecycle()
+            val recordsState by recordsVm.uiState.collectAsStateWithLifecycle()
+            val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
+
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (settingsState.settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            LaunchedEffect(isDark) {
+                homeVm.setDarkTheme(isDark)
+            }
+
+            var showOnboarding by remember { mutableStateOf(!OnboardingPrefs.isCompleted(this@MainActivity)) }
+            var pendingExportJson by remember { mutableStateOf<String?>(null) }
+            var pendingRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
+
+            val startPermLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions(),
             ) { result ->
                 if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-                    TrackingForegroundService.startForegroundSafely(this, StartTrigger.USER_ACTIVITY)
+                    TrackingForegroundService.startForegroundSafely(this@MainActivity, StartTrigger.USER_ACTIVITY)
                 }
             }
 
-            MoyorieTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            text = "モヨリー (Phase 3 測位・TTS 検証UI)",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        Text(
-                            text = "appId: ${BuildConfig.APPLICATION_ID} / loc: ${locationSource.id} / maps: $engines",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            text = "privilege: ${privilegeExecutor.backendName} / updater: ${appUpdater.channelName}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+            val exportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json"),
+            ) { uri ->
+                val payload = pendingExportJson ?: return@rememberLauncherForActivityResult
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                pendingExportJson = null
+            }
 
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "状態: ${snapshot.trackingState} (音声制限: ${snapshot.isAudioHardeningRestricted})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                val nearest = snapshot.nearestStation
-                                Text(
-                                    text = if (nearest != null) {
-                                        "最寄り駅: ${nearest.station.name}（${nearest.station.primaryLineName}） / ${TrackingNotifications.formatDistance(nearest.distanceMeters)}"
-                                    } else {
-                                        "最寄り駅: 未取得"
-                                    },
-                                )
-                                snapshot.lastFix?.let { fix ->
-                                    Text(
-                                        text = "座標: ${"%.5f".format(fix.lat)}, ${"%.5f".format(fix.lng)} (精度 ${"%.1f".format(fix.accuracyMeters)}m)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                snapshot.lastTtsSpoken?.let { spoken ->
-                                    Text(text = "最終発話: $spoken", style = MaterialTheme.typography.bodySmall)
-                                }
-                                snapshot.lastError?.let { err ->
-                                    Text(
-                                        text = "エラー: $err",
-                                        color = MaterialTheme.colorScheme.error,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                            }
-                        }
+            val importJsonLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    if (!raw.isNullOrBlank()) {
+                        recordsVm.restoreBackupJson(raw, pendingRestoreMode)
+                    }
+                }
+            }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                modifier = Modifier.weight(1f),
-                                enabled = snapshot.trackingState == TrackingState.Stopped,
+            val importCsvLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes != null) recordsVm.loadCsvBytes(bytes)
+                }
+            }
+
+            MoyorieTheme(darkTheme = isDark) {
+                val navController = rememberNavController()
+                val navBackStack by navController.currentBackStackEntryAsState()
+                val currentRoute = navBackStack?.destination?.route
+
+                NavigationSuiteScaffold(
+                    navigationSuiteItems = {
+                        TopTab.entries.forEach { tab ->
+                            item(
+                                selected = currentRoute == tab.route,
                                 onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                    if (tab == TopTab.RECORDS) recordsVm.reloadAll()
+                                    if (tab == TopTab.SETTINGS) settingsVm.refreshSystemState()
+                                },
+                                icon = { Text(tab.symbol) },
+                                label = { Text(tab.label) },
+                            )
+                        }
+                    },
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = TopTab.HOME.route,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        composable(TopTab.HOME.route) {
+                            val renderer = homeVm.resolveActiveRenderer(settingsState.settings.mapEngine)
+                            HomeScreen(
+                                uiState = homeState,
+                                renderer = renderer,
+                                onStart = {
                                     val fineGranted = ContextCompat.checkSelfPermission(
                                         this@MainActivity,
                                         Manifest.permission.ACCESS_FINE_LOCATION,
@@ -161,7 +178,7 @@ class MainActivity : ComponentActivity() {
                                             StartTrigger.USER_ACTIVITY,
                                         )
                                     } else {
-                                        permissionLauncher.launch(
+                                        startPermLauncher.launch(
                                             arrayOf(
                                                 Manifest.permission.ACCESS_FINE_LOCATION,
                                                 Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -170,13 +187,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                            ) {
-                                Text("開始")
-                            }
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                enabled = snapshot.trackingState == TrackingState.Running,
-                                onClick = {
+                                onPause = {
                                     startService(
                                         TrackingForegroundService.createActionIntent(
                                             this@MainActivity,
@@ -184,19 +195,7 @@ class MainActivity : ComponentActivity() {
                                         ),
                                     )
                                 },
-                            ) {
-                                Text("一時停止")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                modifier = Modifier.weight(1f),
-                                enabled = snapshot.trackingState == TrackingState.Paused,
-                                onClick = {
+                                onResume = {
                                     startService(
                                         TrackingForegroundService.createActionIntent(
                                             this@MainActivity,
@@ -204,13 +203,7 @@ class MainActivity : ComponentActivity() {
                                         ),
                                     )
                                 },
-                            ) {
-                                Text("再開")
-                            }
-                            OutlinedButton(
-                                modifier = Modifier.weight(1f),
-                                enabled = snapshot.trackingState != TrackingState.Stopped,
-                                onClick = {
+                                onStop = {
                                     startService(
                                         TrackingForegroundService.createActionIntent(
                                             this@MainActivity,
@@ -218,47 +211,100 @@ class MainActivity : ComponentActivity() {
                                         ),
                                     )
                                 },
-                            ) {
-                                Text("終了")
-                            }
+                                onToggleLines = homeVm::toggleLayerLines,
+                                onToggleVoronoi = homeVm::toggleLayerVoronoi,
+                                onToggleRadar = homeVm::toggleLayerRadar,
+                                onCenterUser = homeVm::centerOnUser,
+                                onClearTrack = homeVm::clearTrackOverlay,
+                                onCameraMoved = homeVm::onCameraMoved,
+                                onClusterTapped = homeVm::onClusterTapped,
+                                onDismissClusterDialog = homeVm::dismissClusterDialog,
+                            )
                         }
 
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text("TTS 読み上げ ON/OFF")
-                                    Switch(
-                                        checked = settings.ttsEnabled,
-                                        onCheckedChange = { enabled ->
-                                            scope.launch {
-                                                appSettingsDataStore.update { it.copy(ttsEnabled = enabled) }
+                        composable(TopTab.RECORDS.route) {
+                            RecordsScreen(
+                                uiState = recordsState,
+                                onSearchQueryChanged = recordsVm::updateSearchQuery,
+                                onToggleManualAccess = recordsVm::toggleManualAccess,
+                                onToggleTarget = recordsVm::toggleTargetStation,
+                                onViewTrackOnMap = {
+                                    recordsVm.loadTrackPoints { pts ->
+                                        homeVm.showTrackPointsOnMap(pts)
+                                        navController.navigate(TopTab.HOME.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
                                             }
-                                        },
-                                    )
-                                }
-                                Button(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    enabled = snapshot.trackingState != TrackingState.Stopped,
-                                    onClick = {
-                                        startService(
-                                            Intent(this@MainActivity, TrackingForegroundService::class.java).apply {
-                                                action = TrackingForegroundService.ACTION_SPEAK_TEST
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
+                                onDeleteTrackPoints = recordsVm::deleteAllTrackPoints,
+                                onExportJsonClick = {
+                                    recordsVm.exportBackupJson { raw ->
+                                        pendingExportJson = raw
+                                        exportLauncher.launch(MoyorieBackupV1.FILE_NAME)
+                                    }
+                                },
+                                onImportJsonClick = { mode ->
+                                    pendingRestoreMode = mode
+                                    importJsonLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onPickCsvClick = {
+                                    importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*"))
+                                },
+                                onRunCsvDryRun = recordsVm::runCsvDryRun,
+                                onCommitCsv = recordsVm::commitCsvPlan,
+                                onDismissMessage = recordsVm::clearMessage,
+                            )
+                        }
+
+                        composable(TopTab.SETTINGS.route) {
+                            SettingsScreen(
+                                uiState = settingsState,
+                                onUpdateSettings = settingsVm::updateSettings,
+                                onUpdateStationDb = settingsVm::checkAndUpdateStationDb,
+                                onOpenOverlaySettings = {
+                                    runCatching {
+                                        startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                                                data = Uri.parse("package:$packageName")
                                             },
                                         )
-                                    },
-                                ) {
-                                    Text("FGS内 TTS テスト発話（location単独検証）")
-                                }
-                            }
+                                    }
+                                },
+                                onOpenUsageAccessSettings = {
+                                    runCatching { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                                },
+                                onTestTtsSpeak = {
+                                    if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped) {
+                                        TrackingForegroundService.startForegroundSafely(
+                                            this@MainActivity,
+                                            StartTrigger.USER_ACTIVITY,
+                                        )
+                                    }
+                                    startService(
+                                        Intent(this@MainActivity, TrackingForegroundService::class.java).apply {
+                                            action = TrackingForegroundService.ACTION_SPEAK_TEST
+                                        },
+                                    )
+                                },
+                                onReopenOnboarding = { showOnboarding = true },
+                                onDismissDbMessage = settingsVm::clearDbMessage,
+                            )
                         }
                     }
+                }
+
+                if (showOnboarding) {
+                    OnboardingDialog(
+                        onFinished = {
+                            OnboardingPrefs.markCompleted(this@MainActivity)
+                            showOnboarding = false
+                            settingsVm.refreshSystemState()
+                        },
+                    )
                 }
             }
         }
@@ -280,8 +326,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MoyorieTheme(content: @Composable () -> Unit) {
-    val darkTheme = isSystemInDarkTheme()
+private fun MoyorieTheme(
+    darkTheme: Boolean,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val colorScheme = if (darkTheme) {
         dynamicDarkColorScheme(context)
