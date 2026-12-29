@@ -1,0 +1,149 @@
+package io.github.myurar1a.moyorie.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class DistanceMode {
+    SIMPLE_APPROX,
+    GEODESIC_VINCENTY,
+}
+
+@Serializable
+enum class NearbyLimitType {
+    COUNT,
+    RADIUS,
+    BOTH,
+}
+
+@Serializable
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+}
+
+@Serializable
+enum class TtsTargetFilter {
+    ALL,
+    UNACCESSED_ONLY,
+    TARGET_ONLY,
+}
+
+@Serializable
+enum class MiniHudTapAction {
+    OPEN_APP,
+    EXPAND_RADAR,
+    EXPAND_MAPLIBRE,
+}
+
+@Serializable
+enum class PrivilegeBackend {
+    AUTO,
+    ROOT_ONLY,
+    SHIZUKU_ONLY,
+    DISABLED,
+}
+
+@Serializable
+enum class HudAnchorEdge {
+    START,
+    END,
+}
+
+@Serializable
+enum class AccessSource(val code: Int) {
+    AUTO(0),
+    MANUAL(1),
+    JSON_RESTORE(2),
+    CSV_IMPORT(3),
+    ;
+
+    companion object {
+        fun fromCode(code: Int): AccessSource = entries.firstOrNull { it.code == code } ?: AUTO
+    }
+}
+
+/**
+ * Backup-eligible user preferences.
+ * Device-local transient UI/maintenance state lives exclusively in [DeviceLocalState].
+ */
+@Serializable
+data class AppSettings(
+    // Location & recording
+    val minIntervalMs: Long = 3_000L,
+    val minDistanceMeters: Float = 10f,
+    val autoFillEnabled: Boolean = true,
+    val autoFillAllowWarp: Boolean = true,
+    val autoFillMaxAccuracyMeters: Float = 100f,
+    val trackLogEnabled: Boolean = false,
+    val trackLogMinIntervalMs: Long = 5_000L,
+    val trackLogMinDistanceMeters: Float = 20f,
+    val trackLogAccuracyFilterMeters: Float = 100f,
+    val trackRetentionDays: Int = 30,
+    val trackMaxSizeMb: Int = 50,
+    // Spatial & calculation
+    val distanceMode: DistanceMode = DistanceMode.SIMPLE_APPROX,
+    val nearbyLimitType: NearbyLimitType = NearbyLimitType.COUNT,
+    val nearbyStationCount: Int = 12,
+    val nearbyRadiusKm: Double = 10.0,
+    // Advanced (reference display & extra dataset)
+    val showArchivedAccessedStations: Boolean = false,
+    val includeExtraDataset: Boolean = false,
+    val showExtraClosedStations: Boolean = false,
+    // Map & appearance
+    val mapEngine: MapEngine = MapEngine.MAPLIBRE,
+    val lightStyleUrl: String = DEFAULT_LIGHT_STYLE_URL,
+    val darkStyleUrl: String = DEFAULT_DARK_STYLE_URL,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val showVoronoi: Boolean = true,
+    val showRadarCircles: Boolean = true,
+    val showLinePolylines: Boolean = true,
+    // Notifications, TTS, overlay
+    val reNotifyCooldownMinutes: Int = 5,
+    val distinctAccessNotification: Boolean = true,
+    val defaultTargetRadiusMeters: Int = 500,
+    val ttsEnabled: Boolean = false,
+    val ttsTargetFilter: TtsTargetFilter = TtsTargetFilter.ALL,
+    val ttsAlwaysReadTargetAlert: Boolean = true,
+    val ttsPreferKana: Boolean = true,
+    val ttsSpeechRate: Float = 1.0f,
+    val bannerOverlayEnabled: Boolean = true,
+    val bannerDurationSec: Int = 4,
+    val miniHudEnabled: Boolean = false,
+    val miniHudAlpha: Float = 0.85f,
+    val miniHudTapAction: MiniHudTapAction = MiniHudTapAction.OPEN_APP,
+    val suppressWhenTargetAppForeground: Boolean = true,
+    val targetAppPackages: Set<String> = emptySet(),
+    // Privilege (used only in privileged variants)
+    val privilegeBackend: PrivilegeBackend = PrivilegeBackend.AUTO,
+    val autoStartOnBoot: Boolean = false,
+    val lmkdProtectionEnabled: Boolean = false,
+    val realtimeForegroundMonitor: Boolean = false,
+    val wifiScanThrottleDisabled: Boolean = false,
+    val stationaryThrottleDisabled: Boolean = false,
+    // Self-updater (used only in direct variants)
+    val autoCheckAppUpdates: Boolean = true,
+    val dismissedUpdateVersionCode: Int = 0,
+) {
+    companion object {
+        const val MIN_INTERVAL_FLOOR_MS = 200L
+        const val MIN_INTERVAL_CEIL_MS = 300_000L
+        const val DEFAULT_LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        const val DEFAULT_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/positron"
+        const val DEFAULT_LINE_COLOR_LIGHT = "#546E7A"
+        const val DEFAULT_LINE_COLOR_DARK = "#90A4AE"
+    }
+}
+
+/**
+ * Device-local transient UI & DB maintenance state.
+ * MUST NOT be included in JSON backups.
+ */
+data class DeviceLocalState(
+    val miniHudAnchorEdge: HudAnchorEdge = HudAnchorEdge.END,
+    val miniHudPosXRatio: Float = 1.0f,
+    val miniHudPosYRatio: Float = 0.25f,
+    val miniHudCollapsed: Boolean = false,
+    val pendingVacuumDeletedTrackCount: Int = 0,
+    val lastTrackVacuumAtMs: Long = 0L,
+)

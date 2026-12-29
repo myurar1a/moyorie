@@ -1,0 +1,66 @@
+package io.github.myurar1a.moyorie.core.database.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import io.github.myurar1a.moyorie.core.model.AppSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+
+private val Context.appSettingsStore: DataStore<Preferences> by preferencesDataStore(
+    name = "app_settings",
+)
+
+/**
+ * Backup-eligible settings store (`app_settings.preferences_pb`).
+ * Completely isolated from [DeviceLocalStateDataSource].
+ */
+class AppSettingsDataStore(
+    private val dataStore: DataStore<Preferences>,
+) {
+    constructor(context: Context) : this(context.applicationContext.appSettingsStore)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
+        val raw = prefs[KEY_SETTINGS_JSON]
+        if (raw.isNullOrBlank()) {
+            AppSettings()
+        } else {
+            runCatching { json.decodeFromString(AppSettings.serializer(), raw) }
+                .getOrDefault(AppSettings())
+        }
+    }
+
+    suspend fun get(): AppSettings = settings.first()
+
+    suspend fun set(value: AppSettings) {
+        val encoded = json.encodeToString(AppSettings.serializer(), value)
+        dataStore.edit { prefs ->
+            prefs[KEY_SETTINGS_JSON] = encoded
+        }
+    }
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_SETTINGS_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }
+                ?: AppSettings()
+            prefs[KEY_SETTINGS_JSON] = json.encodeToString(AppSettings.serializer(), transform(current))
+        }
+    }
+
+    companion object {
+        const val FILE_NAME = "app_settings.preferences_pb"
+        private val KEY_SETTINGS_JSON = stringPreferencesKey("app_settings_json")
+    }
+}

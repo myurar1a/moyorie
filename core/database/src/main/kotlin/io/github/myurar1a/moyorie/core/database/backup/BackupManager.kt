@@ -1,0 +1,193 @@
+package io.github.myurar1a.moyorie.core.database.backup
+
+import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
+import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
+import io.github.myurar1a.moyorie.core.database.user.TargetStationEntity
+import io.github.myurar1a.moyorie.core.database.user.UserDao
+import io.github.myurar1a.moyorie.core.model.AccessSource
+import io.github.myurar1a.moyorie.core.model.AppSettings
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+enum class BackupRestoreMode {
+    MERGE,
+    OVERWRITE,
+}
+
+@Serializable
+data class BackupAccessDto(
+    @SerialName("station_id") val stationId: String,
+    @SerialName("first_accessed_at") val firstAccessedAt: Long,
+    @SerialName("last_accessed_at") val lastAccessedAt: Long,
+    @SerialName("access_count") val accessCount: Int,
+    @SerialName("access_source") val accessSource: Int,
+    @SerialName("station_name_snapshot") val stationNameSnapshot: String,
+    @SerialName("line_name_snapshot") val lineNameSnapshot: String,
+    @SerialName("lat_snapshot") val latSnapshot: Double,
+    @SerialName("lng_snapshot") val lngSnapshot: Double,
+)
+
+@Serializable
+data class BackupTargetDto(
+    @SerialName("station_id") val stationId: String,
+    @SerialName("alert_enabled") val alertEnabled: Boolean,
+    @SerialName("alert_radius_meters") val alertRadiusMeters: Int? = null,
+    @SerialName("memo") val memo: String? = null,
+    @SerialName("station_name_snapshot") val stationNameSnapshot: String,
+    @SerialName("lat_snapshot") val latSnapshot: Double,
+    @SerialName("lng_snapshot") val lngSnapshot: Double,
+    @SerialName("created_at") val createdAt: Long,
+)
+
+/**
+ * Schema for `moyorie_backup_v1.json`.
+ * Excludes `track_points` and `DeviceLocalState`.
+ */
+@Serializable
+data class MoyorieBackupV1(
+    @SerialName("backup_schema_version") val backupSchemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    @SerialName("station_db_version") val stationDbVersion: String,
+    @SerialName("exported_at_epoch_ms") val exportedAtEpochMs: Long,
+    val settings: AppSettings,
+    val accesses: List<BackupAccessDto>,
+    val targets: List<BackupTargetDto>,
+) {
+    companion object {
+        const val FILE_NAME = "moyorie_backup_v1.json"
+        const val CURRENT_SCHEMA_VERSION = 1
+    }
+}
+
+class BackupManager(
+    private val userDao: UserDao,
+    private val appSettingsDataStore: AppSettingsDataStore,
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = true
+    }
+
+    suspend fun exportJson(stationDbVersion: String, nowMs: Long): String {
+        val accesses = userDao.getAllActiveAccesses().map { it.toDto() }
+        val targets = userDao.getAllActiveTargets().map { it.toDto() }
+        val settings = appSettingsDataStore.get()
+        val payload = MoyorieBackupV1(
+            stationDbVersion = stationDbVersion,
+            exportedAtEpochMs = nowMs,
+            settings = settings,
+            accesses = accesses,
+            targets = targets,
+        )
+        return json.encodeToString(payload)
+    }
+
+    suspend fun restoreJson(
+        rawJson: String,
+        mode: BackupRestoreMode,
+        nowMs: Long,
+        mergeSumCount: Boolean = false,
+    ): MoyorieBackupV1 {
+        val backup = json.decodeFromString<MoyorieBackupV1>(rawJson)
+        if (mode == BackupRestoreMode.OVERWRITE) {
+            userDao.softDeleteAllActiveAccesses(nowMs)
+            userDao.softDeleteAllActiveTargets(nowMs)
+        }
+
+        for (access in backup.accesses) {
+            if (mode == BackupRestoreMode.OVERWRITE) {
+                userDao.putAccess(
+                    StationAccessEntity(
+                        stationId = access.stationId,
+                        firstAccessedAt = access.firstAccessedAt,
+                        lastAccessedAt = access.lastAccessedAt,
+                        accessCount = access.accessCount.coerceAtLeast(1),
+                        accessSource = AccessSource.JSON_RESTORE.code,
+                        stationNameSnapshot = access.stationNameSnapshot,
+                        lineNameSnapshot = access.lineNameSnapshot,
+                        latSnapshot = access.latSnapshot,
+                        lngSnapshot = access.lngSnapshot,
+                        updatedAt = nowMs,
+                        isDeleted = 0,
+                    ),
+                )
+            } else {
+                userDao.upsertAccess(
+                    stationId = access.stationId,
+                    eventTimestampMs = access.lastAccessedAt,
+                    accessSource = AccessSource.JSON_RESTORE,
+                    stationNameSnapshot = access.stationNameSnapshot,
+                    lineNameSnapshot = access.lineNameSnapshot,
+                    latSnapshot = access.latSnapshot,
+                    lngSnapshot = access.lngSnapshot,
+                    nowMs = nowMs,
+                    importedCountOrOne = access.accessCount.coerceAtLeast(1),
+                    isMergeImport = true,
+                    mergeSumCount = mergeSumCount,
+                )
+                // Ensure older first_accessed_at from backup is preserved in merge mode.
+                val current = userDao.getActiveAccess(access.stationId)
+                if (current != null && access.firstAccessedAt < current.firstAccessedAt) {
+                    userDao.putAccess(current.copy(firstAccessedAt = access.firstAccessedAt, updatedAt = nowMs))
+                }
+            }
+        }
+
+        for (target in backup.targets) {
+            if (mode == BackupRestoreMode.OVERWRITE) {
+                userDao.putTarget(
+                    TargetStationEntity(
+                        stationId = target.stationId,
+                        alertEnabled = if (target.alertEnabled) 1 else 0,
+                        alertRadiusMeters = target.alertRadiusMeters,
+                        memo = target.memo,
+                        stationNameSnapshot = target.stationNameSnapshot,
+                        latSnapshot = target.latSnapshot,
+                        lngSnapshot = target.lngSnapshot,
+                        createdAt = target.createdAt,
+                        updatedAt = nowMs,
+                        isDeleted = 0,
+                    ),
+                )
+            } else {
+                userDao.upsertTarget(
+                    stationId = target.stationId,
+                    alertEnabled = target.alertEnabled,
+                    alertRadiusMeters = target.alertRadiusMeters,
+                    memo = target.memo,
+                    stationNameSnapshot = target.stationNameSnapshot,
+                    latSnapshot = target.latSnapshot,
+                    lngSnapshot = target.lngSnapshot,
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        appSettingsDataStore.set(backup.settings)
+        return backup
+    }
+
+    private fun StationAccessEntity.toDto() = BackupAccessDto(
+        stationId = stationId,
+        firstAccessedAt = firstAccessedAt,
+        lastAccessedAt = lastAccessedAt,
+        accessCount = accessCount,
+        accessSource = accessSource,
+        stationNameSnapshot = stationNameSnapshot,
+        lineNameSnapshot = lineNameSnapshot,
+        latSnapshot = latSnapshot,
+        lngSnapshot = lngSnapshot,
+    )
+
+    private fun TargetStationEntity.toDto() = BackupTargetDto(
+        stationId = stationId,
+        alertEnabled = alertEnabled == 1,
+        alertRadiusMeters = alertRadiusMeters,
+        memo = memo,
+        stationNameSnapshot = stationNameSnapshot,
+        latSnapshot = latSnapshot,
+        lngSnapshot = lngSnapshot,
+        createdAt = createdAt,
+    )
+}

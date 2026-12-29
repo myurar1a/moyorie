@@ -1,0 +1,400 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "abba3f9b330ec0d7ff45d68e8e338444",
+    "entities": [
+      {
+        "tableName": "db_metadata",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `version_tag` TEXT NOT NULL, `extra_version_tag` TEXT, `source_repo` TEXT NOT NULL, `license_summary` TEXT NOT NULL, `station_count` INTEGER NOT NULL, `extra_station_count` INTEGER NOT NULL DEFAULT 0, `line_count` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "versionTag",
+            "columnName": "version_tag",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "extraVersionTag",
+            "columnName": "extra_version_tag",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sourceRepo",
+            "columnName": "source_repo",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "licenseSummary",
+            "columnName": "license_summary",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stationCount",
+            "columnName": "station_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "extraStationCount",
+            "columnName": "extra_station_count",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "lineCount",
+            "columnName": "line_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "lines",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`line_id` TEXT NOT NULL, `source_code` TEXT NOT NULL, `name` TEXT NOT NULL, `name_kana` TEXT NOT NULL, `company_name` TEXT, `color_hex` TEXT, `is_ekimemo_active` INTEGER NOT NULL DEFAULT 1, `active_station_count` INTEGER NOT NULL DEFAULT 0, `sort_order` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`line_id`))",
+        "fields": [
+          {
+            "fieldPath": "lineId",
+            "columnName": "line_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceCode",
+            "columnName": "source_code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nameKana",
+            "columnName": "name_kana",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "companyName",
+            "columnName": "company_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "colorHex",
+            "columnName": "color_hex",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isEkimemoActive",
+            "columnName": "is_ekimemo_active",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "activeStationCount",
+            "columnName": "active_station_count",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "line_id"
+          ]
+        }
+      },
+      {
+        "tableName": "stations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`station_id` TEXT NOT NULL, `source_code` TEXT NOT NULL, `group_code` TEXT, `name` TEXT NOT NULL, `name_kana` TEXT NOT NULL, `search_text` TEXT NOT NULL, `lat` REAL NOT NULL, `lng` REAL NOT NULL, `prefecture_code` INTEGER NOT NULL, `is_ekimemo_active` INTEGER NOT NULL DEFAULT 1, `is_real_closed` INTEGER NOT NULL DEFAULT 0, `primary_line_id` TEXT NOT NULL, `primary_line_name` TEXT NOT NULL, `line_count` INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(`station_id`))",
+        "fields": [
+          {
+            "fieldPath": "stationId",
+            "columnName": "station_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceCode",
+            "columnName": "source_code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupCode",
+            "columnName": "group_code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nameKana",
+            "columnName": "name_kana",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "searchText",
+            "columnName": "search_text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lat",
+            "columnName": "lat",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lng",
+            "columnName": "lng",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prefectureCode",
+            "columnName": "prefecture_code",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isEkimemoActive",
+            "columnName": "is_ekimemo_active",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "isRealClosed",
+            "columnName": "is_real_closed",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "primaryLineId",
+            "columnName": "primary_line_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "primaryLineName",
+            "columnName": "primary_line_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineCount",
+            "columnName": "line_count",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "station_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_stations_active_coords",
+            "unique": false,
+            "columnNames": [
+              "is_ekimemo_active",
+              "lat",
+              "lng"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_stations_active_coords` ON `${TABLE_NAME}` (`is_ekimemo_active`, `lat`, `lng`)"
+          },
+          {
+            "name": "idx_stations_search",
+            "unique": false,
+            "columnNames": [
+              "search_text"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_stations_search` ON `${TABLE_NAME}` (`search_text`)"
+          },
+          {
+            "name": "idx_stations_pref",
+            "unique": false,
+            "columnNames": [
+              "prefecture_code",
+              "is_ekimemo_active"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_stations_pref` ON `${TABLE_NAME}` (`prefecture_code`, `is_ekimemo_active`)"
+          }
+        ]
+      },
+      {
+        "tableName": "station_lines",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`station_id` TEXT NOT NULL, `line_id` TEXT NOT NULL, `display_order` INTEGER NOT NULL, `order_in_line` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`station_id`, `line_id`))",
+        "fields": [
+          {
+            "fieldPath": "stationId",
+            "columnName": "station_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineId",
+            "columnName": "line_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayOrder",
+            "columnName": "display_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderInLine",
+            "columnName": "order_in_line",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "station_id",
+            "line_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_station_lines_line",
+            "unique": false,
+            "columnNames": [
+              "line_id",
+              "order_in_line"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_station_lines_line` ON `${TABLE_NAME}` (`line_id`, `order_in_line`)"
+          }
+        ]
+      },
+      {
+        "tableName": "line_polylines",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `line_id` TEXT NOT NULL, `segment_index` INTEGER NOT NULL, `encoded_coords` TEXT NOT NULL, `min_lat` REAL NOT NULL, `max_lat` REAL NOT NULL, `min_lng` REAL NOT NULL, `max_lng` REAL NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lineId",
+            "columnName": "line_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "segmentIndex",
+            "columnName": "segment_index",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "encodedCoords",
+            "columnName": "encoded_coords",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minLat",
+            "columnName": "min_lat",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxLat",
+            "columnName": "max_lat",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minLng",
+            "columnName": "min_lng",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maxLng",
+            "columnName": "max_lng",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "idx_polylines_bbox",
+            "unique": false,
+            "columnNames": [
+              "min_lat",
+              "max_lat",
+              "min_lng",
+              "max_lng"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `idx_polylines_bbox` ON `${TABLE_NAME}` (`min_lat`, `max_lat`, `min_lng`, `max_lng`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'abba3f9b330ec0d7ff45d68e8e338444')"
+    ]
+  }
+}

@@ -41,6 +41,10 @@
 - **JVM単体テスト優先**：`:core:engine` / `:core:model` / DBロジックはエミュレーターを起動せず `./gradlew :core:engine:test` 等で高速検証する。
 - **UI確認**：エミュレーターを起動せず、Compose Preview または Android CLI（`android preview`）と実機デバッグを使用する。
 - **Gradle メモリ上限**：`gradle.properties` の `org.gradle.jvmargs=-Xmx3072m`（最大 `-Xmx4096m`）を維持し、不要な上限引き上げは行わない。
+- **Phase 1 ビルド地雷回避**：
+  - AGP `9.5.3` は Built-in Kotlin のため、Android モジュールに `org.jetbrains.kotlin.android` を追加しないこと。
+  - `compileSdk = 37`（37.0）を維持する限り `compose-bom:2026.09.00` 系を使用すること（`2026.12.00` は `compileSdk 37.1` 必須）。
+  - MapLibre `13.8.1` は Vulkan バックエンドがデフォルト（Phase 4 のミニHUD `textureMode(true)` 実機検証時に留意し、不具合時は `android-sdk-opengl` を検討）。
 
 ## 4. 作業・報告ルール
 - 変更前に対象モジュール・参照 `docs/` を簡潔に確認し、小さな単位で実装→ビルド/テスト検証を行う。

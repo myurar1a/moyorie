@@ -11,7 +11,9 @@ description: モヨリー（moyorie）固有の実装地雷回避ガイド。And
 - ディメンション順：`flavorDimensions += listOf("distribution", "privilege", "updater")`
 - `androidComponents { beforeVariants { builder -> ... } }` で以下3種を `builder.enable = false` にする：
   - `playStandardDirect`, `playPrivilegedStore`, `fossPrivilegedStore`
-- 依存スコープ（`playImplementation`, `privilegedImplementation`, `directImplementation` 等）で物理分離し、コード中の `if (BuildConfig.FLAVOR...)` で特権・GMS・自己更新コードを同一モジュール内に混在させない。
+- **依存スコープ分離**：`playImplementation`, `privilegedImplementation`, `directImplementation` 等で物理分離し、コード中の `if (BuildConfig.FLAVOR...)` で特権・GMS・自己更新コードを同一モジュール内に混在させない。
+- **AGP 9.5.3 Built-in Kotlin**：Android モジュールに `org.jetbrains.kotlin.android` を追加しないこと（ビルドエラーになる）。
+- **Compose BOM × compileSdk**：`compileSdk = 37`（37.0）を維持する限り `compose-bom:2026.09.00` 系を使用すること（`2026.12.00` は `37.1` 必須）。
 - `play` の Maps APIキーが `local.properties` にない場合でも、`foss` タスクは一切失敗させない。
 - **検証方法**：CI / ビルド後にマニフェスト統合結果（`merged_manifests`）と依存ツリー（`dependencies`）を検査し、禁止権限・禁止ライブラリ不在を自動検証する。
 
@@ -46,7 +48,8 @@ description: モヨリー（moyorie）固有の実装地雷回避ガイド。And
 - `seeds.size > 450` または `viewportSpanLatDeg > 1.5°` は `VoronoiResult.ZoomOutSuppressed`。
 
 ## 5. MapLibre 16KB / Service内オーバーレイ / ダークテーマ
-- MapLibre Native 11.13.x 以降、`jniLibs.useLegacyPackaging = false`。
+- MapLibre Native 11.13.x 以降（現行 `13.8.1`）、`jniLibs.useLegacyPackaging = false`。
+- **Vulkan デフォルト留意**：MapLibre `13.8.1` は Vulkan バックエンドがデフォルト。Phase 4 のミニHUD `textureMode(true)` 実機検証時に表示・クラッシュ不具合が出た場合は `android-sdk-opengl` 切替を検討する。
 - `HttpRequestUtil.setOkHttpClient(...)` で固有 `User-Agent: Moyorie/<ver> (...)` を必ず設定。
 - **`android:forceDarkAllowed="false"`** を設定し、`isDarkTheme` と地図スタイルを明示同期。
 - **Service内オーバーレイ必須パターン**：

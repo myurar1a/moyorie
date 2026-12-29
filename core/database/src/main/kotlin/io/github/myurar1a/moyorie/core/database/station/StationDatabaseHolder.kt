@@ -1,0 +1,126 @@
+package io.github.myurar1a.moyorie.core.database.station
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
+
+/**
+ * Thread-safe owner of [StationDatabase] (`JournalMode.TRUNCATE`).
+ * ALL DAO read queries MUST go through [withReadLock] so atomic file swaps never race readers.
+ */
+class StationDatabaseHolder(
+    private val context: Context,
+    private val dbFile: File = context.getDatabasePath(StationDatabase.DB_NAME),
+    private val seedAssetPath: String? = null,
+) {
+    private val rwLock = ReentrantReadWriteLock()
+    private var database: StationDatabase = openDatabase(dbFile, seedAssetPath)
+
+    private val _stationDataVersion = MutableStateFlow(0L)
+    val stationDataVersion: StateFlow<Long> = _stationDataVersion.asStateFlow()
+
+    fun <T> withReadLock(block: (StationDao) -> T): T = rwLock.read {
+        block(database.stationDao())
+    }
+
+    suspend fun <T> withReadLockSuspend(block: suspend (StationDao) -> T): T {
+        rwLock.readLock().lock()
+        return try {
+            block(database.stationDao())
+        } finally {
+            rwLock.readLock().unlock()
+        }
+    }
+
+    fun quickCheck(): String = rwLock.read {
+        database.quickCheck()
+    }
+
+    /**
+     * Validates a staged DB file and atomically swaps it into place under [rwLock].write.
+     * Deletes any stale `-wal`, `-shm`, or `-journal` sidecars before renaming.
+     */
+    suspend fun swapFromStaging(stagingFile: File) {
+        validateStagingFile(stagingFile)
+        rwLock.write {
+            database.close()
+            deleteSidecars(dbFile)
+            deleteSidecars(stagingFile)
+
+            dbFile.parentFile?.mkdirs()
+            if (!stagingFile.renameTo(dbFile)) {
+                stagingFile.copyTo(dbFile, overwrite = true)
+                stagingFile.delete()
+            }
+            database = openDatabase(dbFile, assetPath = null)
+        }
+        _stationDataVersion.value += 1L
+    }
+
+    fun close() = rwLock.write {
+        database.close()
+    }
+
+    private suspend fun validateStagingFile(stagingFile: File) {
+        require(stagingFile.isFile && stagingFile.length() > 0L) {
+            "Staging DB file does not exist or is empty: ${stagingFile.absolutePath}"
+        }
+        val probe = openDatabase(stagingFile, assetPath = null)
+        try {
+            val dao = probe.stationDao()
+            val stations = dao.countStations()
+            val lines = dao.countLines()
+            val check = probe.quickCheck()
+            require(stations > 0) { "Staging DB validation failed: stations == 0" }
+            require(lines > 0) { "Staging DB validation failed: lines == 0" }
+            require(check.equals("ok", ignoreCase = true)) {
+                "Staging DB validation failed: PRAGMA quick_check == '$check'"
+            }
+        } finally {
+            probe.close()
+        }
+    }
+
+    private fun openDatabase(targetFile: File, assetPath: String?): StationDatabase {
+        targetFile.parentFile?.mkdirs()
+        val builder = Room.databaseBuilder(
+            context.applicationContext,
+            StationDatabase::class.java,
+            targetFile.absolutePath,
+        ).setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+        if (assetPath != null && !targetFile.exists()) {
+            builder.createFromAsset(assetPath)
+        }
+        return builder.build()
+    }
+
+    companion object {
+        fun openStagingBuilder(context: Context, stagingFile: File): StationDatabase {
+            stagingFile.parentFile?.mkdirs()
+            if (stagingFile.exists()) stagingFile.delete()
+            deleteSidecars(stagingFile)
+            return Room.databaseBuilder(
+                context.applicationContext,
+                StationDatabase::class.java,
+                stagingFile.absolutePath,
+            )
+                .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+                .build()
+        }
+
+        fun deleteSidecars(baseDbFile: File) {
+            val base = baseDbFile.absolutePath
+            listOf("-wal", "-shm", "-journal").forEach { suffix ->
+                val sidecar = File("$base$suffix")
+                if (sidecar.exists()) sidecar.delete()
+            }
+        }
+    }
+}
