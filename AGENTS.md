@@ -16,7 +16,7 @@
 1. **3次元フレーバー＆有効5バリアント境界**：
    - 有効バリアントは `playStandardStore` / `fossStandardStore` / `fossStandardDirect` / `playPrivilegedDirect` / `fossPrivilegedDirect` の5種のみ（他3種は `beforeVariants` で無効化）。
    - `foss` 系に Google Play Services（`play-services-location`, Google Maps SDK 等）を絶対に混入させない。Google Maps APIキー無しでもビルド可能に保つ。
-   - `standard` 系に `libsu` / Shizuku / `BOOT_COMPLETED` を絶対に混入させない。
+   - `standard` 系に `libsu` / Shizuku / `BOOT_COMPLETED` を絶対に混入させない（判定対象は権限・コンポーネント・依存クラス・アクション文字列。共通コードの列挙子識別子のみは混入とみなさない）。
    - `store` 系に `REQUEST_INSTALL_PACKAGES` を絶対に混入させない。
    - 全バリアントで **`QUERY_ALL_PACKAGES` 不使用**。Mock Location 等の不正機能は実装禁止。
 2. **秘匿情報・プライバシー**：

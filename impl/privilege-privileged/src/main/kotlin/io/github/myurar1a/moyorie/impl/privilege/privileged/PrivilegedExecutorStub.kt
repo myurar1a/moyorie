@@ -10,8 +10,11 @@ import javax.inject.Singleton
 
 @Singleton
 class PrivilegedExecutorStub @Inject constructor() : PrivilegeExecutor {
-    override val isSupported: Boolean = true
-    override val backendName: String = "privileged-stub"
+    // Phase 5 not implemented yet: do not claim support, and do not declare
+    // the boot permission or libsu/Shizuku dependencies ahead of the code
+    // that needs them (least privilege; see docs/03 section 4).
+    override val isSupported: Boolean = false
+    override val backendName: String = "privileged (未実装)"
 }
 
 @Module

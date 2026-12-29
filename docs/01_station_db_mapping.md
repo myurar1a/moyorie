@@ -247,7 +247,7 @@ GeoJSON `FeatureCollection` 形式（全634ファイル、`additionalProperties:
 | `version_tag` | TEXT NOT NULL | `"v" + latest_info.version`（例：`"v20261225"`） | `latest_info.json` 由来 |
 | `extra_version_tag` | TEXT NULL | `main` のみ時 `NULL` / `extra` 込み時 `"v" + latest_info_extra.version` | §6 参照 |
 | `source_repo` | TEXT NOT NULL | 固定値 `"Seo-4d696b75/station_database"` | |
-| `license_summary` | TEXT NOT NULL | `"CC BY-SA 4.0 (Seo-4d696b75/station_database)"` | `LICENSE.md` 準拠（確定） |
+| `license_summary` | TEXT NOT NULL | CC BY-SA 4.0＋出典（駅データ.jp、【駅メモ！】駅の思い出、国土数値情報、`extra` 時は wikipedia - 日本の廃止鉄道路線）＋免責（正確性非保証・生命安全用途禁止） | `LICENSE.md` 準拠（確定）。生成文字列は `DbMetadata.licenseSummary(includeExtra)` |
 | `station_count` | INTEGER NOT NULL | `stations` の `is_ekimemo_active == 1` 件数 | `v20261225` では `9372`（現実の廃駅385件含む） |
 | `extra_station_count` | INTEGER NOT NULL | `stations` の `is_ekimemo_active == 0` 件数 | `main` のみ時 `0` / `extra` 込み時 `2067` |
 | `line_count` | INTEGER NOT NULL | `lines` の総件数（または `is_ekimemo_active == 1` 件数） | `main`: `636` / `extra` 込み総数: `860` |
@@ -364,7 +364,7 @@ Phase 0 調査で抽出した論点のうち、#1〜#9, #11 は確定済み（`d
 - **未確定／参考注記（実装時は推測で仕様を広げない）**：
   - `lines.sort_order` および `station.json` の `lines[]` 順序は公式Wiki・スキーマ上の意味保証がない（配列順をそのまま保持）。
   - `station.id` は過去に `v20250430` で16進6桁文字列→整数へ変更された履歴あり（`TEXT` 型にして耐性確保）。
-  - 未マッピング項目（`station.open_date`/`closed_date`/`postal_code`/`address`/`voronoi`/`attr`, `line.symbol`/`closed_date`/`company_code`, `line_detail.station_list[].numbering`）は保持対象外（ただし `name_formal` は路線検索対象）。
+  - 未マッピング項目（`station.open_date`/`closed_date`/`postal_code`/`address`/`voronoi`/`attr`, `line.symbol`/`closed_date`/`company_code`, `line_detail.station_list[].numbering`）は保持対象外（ただし `name_formal` は `lines.name_formal` へ保存し路線検索対象とする。スキーマv2）。
   - 駅座標の0.5m未満近接グループ有無は未計測（完全一致座標は `v20261225` で0グループ、`:core:engine` のクラスタリングで対応）。
 
 ---

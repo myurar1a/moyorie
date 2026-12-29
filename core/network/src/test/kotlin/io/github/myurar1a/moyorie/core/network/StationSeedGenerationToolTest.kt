@@ -111,7 +111,7 @@ class StationSeedGenerationToolTest {
 
             val schemaFile = File(
                 repoRoot,
-                "core/database/schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/1.json",
+                "core/database/schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/2.json",
             )
             assertTrue("Room schema JSON missing: ${schemaFile.absolutePath}", schemaFile.isFile)
             val expectedHash = json.parseToJsonElement(schemaFile.readText())
@@ -184,7 +184,7 @@ class StationSeedGenerationToolTest {
             println("=== SEED DB VERIFICATION PASSED ===")
             println("file=${outputFile.absolutePath} (${outputFile.length()} bytes)")
             println("versionTag=$versionTag fixedUpdatedAtMs=$fixedTimestampMs")
-            println("identityHash=$actualHash (matches StationDatabase/1.json)")
+            println("identityHash=$actualHash (matches StationDatabase/2.json)")
             println("stations=$totalStations (active=$activeStations, extra=0, realClosed=$closedStations)")
             println("lines=$totalLines (companyFilled=$companyFilled, colorNull=$colorNullLines)")
             println("stationLines=${allStationLines.size} activeStationCountSum=$activeStationCountSum")

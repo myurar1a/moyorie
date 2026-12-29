@@ -11,6 +11,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -62,7 +63,7 @@ class StationDbEtlTest {
         mapOf(
             "json/tree.json" to """{"ignored":true}""",
             "json/line.json" to """[
-                {"code":1002,"id":585,"name":"東海道新幹線","name_kana":"とうかいどうしんかんせん","station_size":2,"company_code":3,"closed":false,"color":"#0000FF"},
+                {"code":1002,"id":585,"name":"東海道新幹線","name_kana":"とうかいどうしんかんせん","name_formal":"東海道新幹線正式","station_size":2,"company_code":3,"closed":false,"color":"#0000FF"},
                 {"code":99349,"id":623,"name":"鉄道院中央本線","name_kana":"てつどういんちゅうおうほんせん","station_size":1,"closed":true}
             ]""",
             "json/station.json" to """[
@@ -164,6 +165,14 @@ class StationDbEtlTest {
             updatedAtMs = 1_798_156_800_000L,
         )
 
+        // extra build carries Wikipedia attribution + disclaimer
+        assertTrue(built.metadata.licenseSummary.contains("CC BY-SA 4.0"))
+        assertTrue(built.metadata.licenseSummary.contains("wikipedia"))
+        assertTrue(built.metadata.licenseSummary.contains("生命・安全"))
+        assertEquals(
+            "東海道新幹線正式",
+            built.lines.first { it.lineId == "585" }.nameFormal,
+        )
         assertEquals(2, built.metadata.stationCount) // main count
         assertEquals(1, built.metadata.extraStationCount) // extra-only count
         assertEquals("v20261225", built.metadata.extraVersionTag)
@@ -221,6 +230,108 @@ class StationDbEtlTest {
         assertEquals(0, built.metadata.extraStationCount)
         assertEquals(fixedTs, built.metadata.updatedAt)
         assertEquals("JR東海", built.lines.first { it.lineId == "585" }.companyName)
+        // main-only seed: sources + disclaimer, no Wikipedia attribution
+        assertTrue(built.metadata.licenseSummary.contains("駅データ.jp"))
+        assertTrue(!built.metadata.licenseSummary.contains("wikipedia"))
         assertTrue(outFile.isFile && outFile.length() > 0L)
+    }
+
+    @Test
+    fun zipParserRejectsMissingOrDuplicateRequiredEntries() {
+        assertThrows(IllegalArgumentException::class.java) {
+            StationDbZipParser.parseZipStream(
+                ByteArrayInputStream(buildZipBytes(mapOf("json/line.json" to "[]"))),
+            )
+        }
+        val dup = ByteArrayOutputStream()
+        ZipOutputStream(dup).use { zos ->
+            repeat(2) {
+                zos.putNextEntry(ZipEntry("json/station.json"))
+                zos.write("[]".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            StationDbZipParser.parseZipStream(ByteArrayInputStream(dup.toByteArray()))
+        }
+    }
+
+    @Test
+    fun buildMasterDatasetRejectsExtraCollidingWithMain() {
+        val main = StationDbZipParser.parseZipStream(ByteArrayInputStream(mainZipBytes()))
+        val collidingStation = RawStationDto(
+            code = 999999, id = 1, name = "衝突", originalName = "衝突", nameKana = "しょうとつ",
+            closed = false, lat = 35.0, lng = 139.0, prefecture = 13, lines = listOf(1002), extra = true,
+        )
+        val extra = ParsedDatasetPayload(
+            stations = listOf(collidingStation),
+            lines = emptyList(),
+            lineDetailsByCode = emptyMap(),
+            polylinesByLineCode = emptyMap(),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            StationDbZipParser.buildMasterDataset(main, extra, "v1", "v1", emptyMap(), 0L)
+        }
+    }
+
+    @Test
+    fun etagIsCommittedOnlyAfterSuccessfulBuildAndDatasetIsCached() = runTest {
+        val baseUrl = server.url("/repo").toString().removeSuffix("/")
+        val client = StationDbEtlClient(OkHttpClient(), userAgent = "Moyorie/test", baseRawUrl = baseUrl)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("ETag", "\"etag-9\"")
+                .setBody("""{"version":20261225,"size":5572906}"""),
+        )
+        val avail = client.checkLatest(includeExtra = false) as LatestCheckResult.Available
+        assertEquals("\"etag-9\"", avail.mainEtag)
+        server.takeRequest()
+
+        // Before a successful build the ETag must not be sent back: a failed
+        // download would otherwise look like "not modified" next time.
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("ETag", "\"etag-9\"")
+                .setBody("""{"version":20261225,"size":5572906}"""),
+        )
+        client.checkLatest(includeExtra = false)
+        assertNull(server.takeRequest().getHeader("If-None-Match"))
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mainZipBytes())))
+        server.enqueue(MockResponse().setResponseCode(404)) // company.csv
+        val staging = File(tempFolder.newFolder("etag_etl"), "station_staging.db")
+        client.downloadAndBuildStagingDb(
+            context = context,
+            stagingFile = staging,
+            versionTag = "v20261225",
+            includeExtra = false,
+            updatedAtMs = 1_798_156_800_000L,
+        )
+        server.takeRequest() // main zip
+        server.takeRequest() // company.csv
+        val requestsAfterBuild = server.requestCount
+
+        // Rebuilding the same version hits the in-memory dataset cache:
+        // no ZIP download, staging DB is rewritten from cache.
+        val staging2 = File(tempFolder.newFolder("etag_etl2"), "station_staging.db")
+        client.downloadAndBuildStagingDb(
+            context = context,
+            stagingFile = staging2,
+            versionTag = "v20261225",
+            includeExtra = false,
+            updatedAtMs = 1_798_156_800_000L,
+        )
+        assertEquals(requestsAfterBuild, server.requestCount)
+        assertTrue(staging2.isFile && staging2.length() > 0L)
+
+        // After the successful build the committed ETag is sent and a 304
+        // short-circuits the check.
+        server.enqueue(MockResponse().setResponseCode(304))
+        val notMod = client.checkLatest(includeExtra = false)
+        assertTrue(notMod is LatestCheckResult.NotModified)
+        assertEquals("\"etag-9\"", server.takeRequest().getHeader("If-None-Match"))
     }
 }

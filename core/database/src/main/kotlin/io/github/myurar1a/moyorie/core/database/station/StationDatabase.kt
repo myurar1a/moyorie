@@ -10,6 +10,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Transaction
 import io.github.myurar1a.moyorie.core.model.DbMetadata
 import io.github.myurar1a.moyorie.core.model.Line
@@ -61,6 +63,10 @@ data class LineEntity(
     val activeStationCount: Int,
     @ColumnInfo(name = "sort_order", defaultValue = "0")
     val sortOrder: Int,
+    // Formal line name (`name_formal`, omitted upstream when equal to `name`);
+    // used only for search ranking (docs/02 section 5). Added in schema v2.
+    @ColumnInfo(name = "name_formal")
+    val nameFormal: String? = null,
 )
 
 @Entity(
@@ -238,7 +244,7 @@ interface StationDao {
         StationLineEntity::class,
         LinePolylineEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class StationDatabase : RoomDatabase() {
@@ -253,6 +259,13 @@ abstract class StationDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "station.db"
         const val STAGING_DB_NAME = "station_staging.db"
+
+        /** v1 -> v2: add `lines.name_formal` for formal-name search. */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `lines` ADD COLUMN `name_formal` TEXT")
+            }
+        }
     }
 }
 
@@ -290,6 +303,7 @@ fun LineEntity.toDomain(): Line = Line(
     isEkimemoActive = isEkimemoActive == 1,
     activeStationCount = activeStationCount,
     sortOrder = sortOrder,
+    nameFormal = nameFormal,
 )
 
 fun Line.toEntity(): LineEntity = LineEntity(
@@ -302,6 +316,7 @@ fun Line.toEntity(): LineEntity = LineEntity(
     isEkimemoActive = if (isEkimemoActive) 1 else 0,
     activeStationCount = activeStationCount,
     sortOrder = sortOrder,
+    nameFormal = nameFormal,
 )
 
 fun StationEntity.toDomain(): Station = Station(

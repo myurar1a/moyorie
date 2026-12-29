@@ -36,6 +36,8 @@ data class Line(
     val isEkimemoActive: Boolean,
     val activeStationCount: Int,
     val sortOrder: Int = 0,
+    /** Formal line name for search; null when upstream omits it (= [name]). */
+    val nameFormal: String? = null,
 )
 
 @Serializable
@@ -73,6 +75,20 @@ data class DbMetadata(
     companion object {
         const val SINGLETON_ID = 1
         const val DEFAULT_SOURCE_REPO = "Seo-4d696b75/station_database"
-        const val DEFAULT_LICENSE_SUMMARY = "CC BY-SA 4.0 (Seo-4d696b75/station_database)"
+
+        // CC BY-SA 4.0 attribution + disclaimer. Must stay in sync with
+        // docs/01_station_db_mapping.md (sources) and AGENTS.md rule 3.
+        const val DEFAULT_LICENSE_SUMMARY =
+            "CC BY-SA 4.0 (Seo-4d696b75/station_database)。" +
+                "出典: 駅データ.jp、【駅メモ！】駅の思い出、国土数値情報。" +
+                "正確性は保証されず、生命・安全に関わる用途には使用できません。"
+        const val EXTRA_LICENSE_SUMMARY =
+            "CC BY-SA 4.0 (Seo-4d696b75/station_database)。" +
+                "出典: 駅データ.jp、【駅メモ！】駅の思い出、国土数値情報、" +
+                "wikipedia - 日本の廃止鉄道路線。" +
+                "正確性は保証されず、生命・安全に関わる用途には使用できません。"
+
+        fun licenseSummary(includeExtra: Boolean): String =
+            if (includeExtra) EXTRA_LICENSE_SUMMARY else DEFAULT_LICENSE_SUMMARY
     }
 }

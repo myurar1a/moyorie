@@ -105,6 +105,27 @@ class EngineCoreTest {
     }
 
     @Test
+    fun spatialGridLowerBoundDoesNotPruneTrueNearestAcrossCellBoundary() {
+        // Regression: longitude lower bound must stay below the simple
+        // calculator's metres-per-degree, or B (true nearest) is pruned.
+        val a = station("1", "A", "えー", 35.045482, 139.025)
+        val b = station("2", "B", "びー", 35.025, 139.05001)
+        val grid = StationSpatialGrid(listOf(a, b))
+        val nearest = grid.findNearestActive(35.025, 139.025, 1, DistanceCalculators.simpleApprox)
+        assertEquals(listOf("2"), nearest.map { it.station.stationId })
+    }
+
+    @Test
+    fun spatialGridEqualDistanceTieBreaksByStationIdAtKBoundary() {
+        val stations = (13 downTo 1).map { i ->
+            station(i.toString().padStart(2, '0'), "駅$i", "えき", 35.6812, 139.7671)
+        }
+        val nearest = StationSpatialGrid(stations)
+            .findNearestActive(35.6812, 139.7671, 12, DistanceCalculators.simpleApprox)
+        assertEquals((1..12).map { it.toString().padStart(2, '0') }, nearest.map { it.station.stationId })
+    }
+
+    @Test
     fun voronoiClustersDuplicateCoordinatesAndSuppressesZoomOut() {
         val s1 = station("10", "東京A", "とうきょうえー", 35.681200, 139.767100)
         val s2 = station("11", "東京B", "とうきょうびー", 35.681201, 139.767101) // < 0.5m
@@ -160,5 +181,52 @@ class EngineCoreTest {
         val byFormal = StationSearchNormalizer.search("東海道本線", listOf(fukushima, fukushimaOsaka), lineMap)
         assertEquals(listOf("999"), byFormal.map { it.station.stationId })
         assertEquals(5, byFormal[0].rank)
+    }
+
+    @Test
+    fun voronoiShrinksSeedMarginInsteadOfSuppressingEarlyInDenseRing() {
+        // 100 stations inside the viewport plus 400 in the ring between the
+        // +35% design margin and the +85% wide margin. The wide margin alone
+        // would exceed MAX_SEEDS and suppress; shrinking the margin must
+        // keep generation alive at the designed threshold.
+        val viewport = BoundingBox(35.60, 35.72, 139.65, 139.80)
+        val inside = (0 until 100).map { idx ->
+            station(
+                id = "in$idx", name = "駅$idx", nameKana = "えき",
+                lat = 35.61 + (idx / 10) * 0.01,
+                lng = 139.66 + (idx % 10) * 0.01,
+            )
+        }
+        val ring = (0 until 400).map { idx ->
+            station(
+                id = "ring$idx", name = "環$idx", nameKana = "かん",
+                // North of the +65% rect (maxLat 35.798), inside +85% (35.822).
+                lat = 35.81,
+                lng = 139.55 + (idx % 40) * 0.01,
+            )
+        }
+        val result = VoronoiGenerator.generate(viewport, StationSpatialGrid(inside + ring))
+        assertTrue(result is VoronoiResult.Success)
+        assertTrue((result as VoronoiResult.Success).cells.isNotEmpty())
+    }
+
+    @Test
+    fun searchNormalizationKeepsLongVowelMarkAndKanaExactIsRank2() {
+        assertEquals("かー", StationSearchNormalizer.normalize("カー"))
+        assertEquals("か", StationSearchNormalizer.normalize("カ"))
+        assertEquals("とうきょう", StationSearchNormalizer.normalize("トウキョウ"))
+        assertEquals("すゞ", StationSearchNormalizer.normalize("スヾ"))
+
+        val tokyo = station("1", "東京", "とうきょう", 35.6812, 139.7671)
+        val byKanaExact = StationSearchNormalizer.search("とうきょう", listOf(tokyo))
+        assertEquals(1, byKanaExact.size)
+        assertEquals(2, byKanaExact[0].rank)
+        val byNameExact = StationSearchNormalizer.search("東京", listOf(tokyo))
+        assertEquals(1, byNameExact[0].rank)
+
+        // A station whose reading contains ー is not matched by dropping it.
+        val longVowel = station("2", "カー駅", "かーえき", 35.0, 139.0)
+        assertTrue(StationSearchNormalizer.search("かえき", listOf(longVowel)).isEmpty())
+        assertEquals(1, StationSearchNormalizer.search("かーえき", listOf(longVowel)).size)
     }
 }

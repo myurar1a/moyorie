@@ -32,7 +32,8 @@
 
 ## 4. 平面ボロノイ分割＆クリッピングエンジン（`VoronoiGenerator`）
 1. **母点抽出セット**：
-   $$\text{Seeds} = \text{TopNStations}(\text{currentPos}, N_{\text{setting}}) \cup \text{ActiveStationsInRect}(\text{viewport} + 35\%\text{ margin})$$
+   $$\text{Seeds} = \text{TopNStations}(\text{currentPos}, N_{\text{setting}}) \cup \text{ActiveStationsInRect}(\text{viewport} + \text{seed margin})$$
+   - seed marginは通常+85%（クリップ+65%）とし、画面端の四角い境界を見せない。高密度で母点が450件を超える場合はmarginを+65%→+50%→+35%（クリップは連動して最小+20%）へ段階的に縮め、抑制（`ZoomOutSuppressed`）は+35%でも450件を超える場合のみとする。これにより抑制が始まるズーム水準は設計値（+35%/+20%）どおりに保たれる。
 2. **安全弁＆デバウンス**：
    - カメラ移動は `debounce(150ms)` で間引き、`Dispatchers.Default` で非同期計算。
    - 広域ズームアウトにより `seeds.size > 450` または `viewportSpanLatDeg > 1.5°` の場合は生成をスキップし、`VoronoiResult.ZoomOutSuppressed` を返却。（※超遠方の離島駅等による投影歪みは実駅不在のため考慮対象外）
@@ -52,8 +53,8 @@
      ```
    - **最寄り駅ハイライト＆タップ判定**：`representativeStationId == nearestStationId` ではなく **`nearestStationId in seed.memberStationIds`** で判定し、同位置乗換駅でのハイライト漏れをゼロにする。地図上のピン・セルタップ時も `memberStationIds` を利用して該当複数駅を詳細候補として表示する。
 4. **分割＆クリッピング**：
-   - 巨大 Super-Triangle 上で Bowyer-Watson 法による Delaunay 三角形分割 → 外心連結 → Sutherland-Hodgman 法で「可視領域 + 20% マージン」矩形にクリッピング後、経緯度へ逆投影。
+   - 巨大 Super-Triangle 上で Bowyer-Watson 法による Delaunay 三角形分割 → 外心連結 → Sutherland-Hodgman 法で「可視領域 + クリップマージン（通常+65%、高密度時は最小+20%）」矩形にクリッピング後、経緯度へ逆投影。
 
 ## 5. 駅名・読み仮名検索エンジン（`StationSearchNormalizer`）
-- 正規化ルール：Unicode NFKC 正規化 → 空白・中黒(`・`)・ハイフン除去 → 英字小文字化 → カタカナをひらがなへ変換。
+- 正規化ルール：Unicode NFKC 正規化 → 空白・中黒(`・`)・ハイフン除去 → 英字小文字化 → カタカナをひらがなへ変換。長音符（`ー`）は読みの一部として除去しない（除去すると `カー` と `カ` 等が同一化する）。
 - ランキング優先度：①駅名完全一致 → ②駅名/読み仮名 前方一致 → ③駅名部分一致 → ④読み仮名部分一致 → ⑤路線名（`name` / `name_kana` / `name_formal`）一致（同順位内は駅メモ収録駅 `is_ekimemo_active == 1` ＞ 現在地近傍順）。

@@ -33,12 +33,19 @@ class TrackingTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        // Render the intended state immediately: the service transition is
+        // asynchronous, and re-reading the snapshot here would redraw the
+        // pre-click state. The service calls requestListeningState after
+        // every transition, which re-syncs the tile with the actual state
+        // (including a failed start).
         when (trackingStateHolder.snapshot.value.trackingState) {
             TrackingState.Running -> {
                 startService(TrackingForegroundService.createActionIntent(this, TrackingForegroundService.ACTION_PAUSE))
+                renderTile(TrackingState.Paused, "一時停止中")
             }
             TrackingState.Paused -> {
                 startService(TrackingForegroundService.createActionIntent(this, TrackingForegroundService.ACTION_RESUME))
+                renderTile(TrackingState.Running, "測位中")
             }
             TrackingState.Stopped -> {
                 val hasFine = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -47,10 +54,13 @@ class TrackingTileService : TileService() {
                     notifyMissingPermissions()
                     return
                 }
-                TrackingForegroundService.startForegroundSafely(this, StartTrigger.QUICK_TILE)
+                if (TrackingForegroundService.startForegroundSafely(this, StartTrigger.QUICK_TILE)) {
+                    renderTile(TrackingState.Running, "測位中")
+                } else {
+                    syncTileUi()
+                }
             }
         }
-        syncTileUi()
     }
 
     private fun notifyMissingPermissions() {
@@ -76,25 +86,21 @@ class TrackingTileService : TileService() {
     }
 
     private fun syncTileUi() {
-        val tile = qsTile ?: return
         val snapshot = trackingStateHolder.snapshot.value
-        when (snapshot.trackingState) {
-            TrackingState.Running -> {
-                tile.state = Tile.STATE_ACTIVE
-                tile.label = "moyorie"
-                tile.subtitle = snapshot.nearestStation?.station?.name ?: "測位中"
-            }
-            TrackingState.Paused -> {
-                tile.state = Tile.STATE_INACTIVE
-                tile.label = "moyorie"
-                tile.subtitle = "一時停止中"
-            }
-            TrackingState.Stopped -> {
-                tile.state = Tile.STATE_INACTIVE
-                tile.label = "moyorie"
-                tile.subtitle = "停止中"
-            }
+        val subtitle = when (snapshot.trackingState) {
+            TrackingState.Running ->
+                snapshot.lastError ?: snapshot.nearestStation?.station?.name ?: "測位中"
+            TrackingState.Paused -> "一時停止中"
+            TrackingState.Stopped -> "停止中"
         }
+        renderTile(snapshot.trackingState, subtitle)
+    }
+
+    private fun renderTile(state: TrackingState, subtitle: String) {
+        val tile = qsTile ?: return
+        tile.state = if (state == TrackingState.Running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.label = "moyorie"
+        tile.subtitle = subtitle
         tile.updateTile()
     }
 

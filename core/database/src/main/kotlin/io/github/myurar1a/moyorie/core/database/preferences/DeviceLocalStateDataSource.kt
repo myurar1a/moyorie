@@ -41,6 +41,10 @@ class DeviceLocalStateDataSource(
             miniHudCollapsed = prefs[KEY_MINI_HUD_COLLAPSED] ?: false,
             pendingVacuumDeletedTrackCount = (prefs[KEY_PENDING_VACUUM_COUNT] ?: 0).coerceAtLeast(0),
             lastTrackVacuumAtMs = prefs[KEY_LAST_VACUUM_AT_MS] ?: 0L,
+            stationDbMainEtag = prefs[KEY_STATION_DB_MAIN_ETAG],
+            stationDbMainEtagVersionTag = prefs[KEY_STATION_DB_MAIN_ETAG_VERSION],
+            stationDbExtraEtag = prefs[KEY_STATION_DB_EXTRA_ETAG],
+            stationDbExtraEtagVersionTag = prefs[KEY_STATION_DB_EXTRA_ETAG_VERSION],
         )
     }
 
@@ -65,16 +69,51 @@ class DeviceLocalStateDataSource(
         var updated = 0
         dataStore.edit { prefs ->
             val current = (prefs[KEY_PENDING_VACUUM_COUNT] ?: 0).coerceAtLeast(0)
-            updated = current + deletedRows
+            updated = (current.toLong() + deletedRows).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             prefs[KEY_PENDING_VACUUM_COUNT] = updated
         }
         return updated
     }
 
-    suspend fun markVacuumCompleted(nowMs: Long) {
+    /**
+     * Records a completed VACUUM by subtracting [consumedCount] (the pending
+     * count observed before the VACUUM started) instead of resetting to zero,
+     * so deletions recorded concurrently while VACUUM ran are not lost.
+     * Returns the remaining pending count.
+     */
+    suspend fun markVacuumCompleted(nowMs: Long, consumedCount: Int): Int {
+        var remaining = 0
         dataStore.edit { prefs ->
-            prefs[KEY_PENDING_VACUUM_COUNT] = 0
+            val current = (prefs[KEY_PENDING_VACUUM_COUNT] ?: 0).coerceAtLeast(0)
+            remaining = (current - consumedCount.coerceAtLeast(0)).coerceAtLeast(0)
+            prefs[KEY_PENDING_VACUUM_COUNT] = remaining
             prefs[KEY_LAST_VACUUM_AT_MS] = nowMs
+        }
+        return remaining
+    }
+
+    /** Atomically stores the station-DB latest_info ETags with their version tags. */
+    suspend fun updateStationDbEtages(
+        mainEtag: String?,
+        mainVersionTag: String?,
+        extraEtag: String?,
+        extraVersionTag: String?,
+    ) {
+        dataStore.edit { prefs ->
+            if (mainEtag.isNullOrBlank() || mainVersionTag.isNullOrBlank()) {
+                prefs.remove(KEY_STATION_DB_MAIN_ETAG)
+                prefs.remove(KEY_STATION_DB_MAIN_ETAG_VERSION)
+            } else {
+                prefs[KEY_STATION_DB_MAIN_ETAG] = mainEtag
+                prefs[KEY_STATION_DB_MAIN_ETAG_VERSION] = mainVersionTag
+            }
+            if (extraEtag.isNullOrBlank() || extraVersionTag.isNullOrBlank()) {
+                prefs.remove(KEY_STATION_DB_EXTRA_ETAG)
+                prefs.remove(KEY_STATION_DB_EXTRA_ETAG_VERSION)
+            } else {
+                prefs[KEY_STATION_DB_EXTRA_ETAG] = extraEtag
+                prefs[KEY_STATION_DB_EXTRA_ETAG_VERSION] = extraVersionTag
+            }
         }
     }
 
@@ -86,5 +125,11 @@ class DeviceLocalStateDataSource(
         private val KEY_MINI_HUD_COLLAPSED = booleanPreferencesKey("mini_hud_collapsed")
         private val KEY_PENDING_VACUUM_COUNT = intPreferencesKey("pending_vacuum_deleted_track_count")
         private val KEY_LAST_VACUUM_AT_MS = longPreferencesKey("last_track_vacuum_at_ms")
+        private val KEY_STATION_DB_MAIN_ETAG = stringPreferencesKey("station_db_main_etag")
+        private val KEY_STATION_DB_MAIN_ETAG_VERSION =
+            stringPreferencesKey("station_db_main_etag_version_tag")
+        private val KEY_STATION_DB_EXTRA_ETAG = stringPreferencesKey("station_db_extra_etag")
+        private val KEY_STATION_DB_EXTRA_ETAG_VERSION =
+            stringPreferencesKey("station_db_extra_etag_version_tag")
     }
 }

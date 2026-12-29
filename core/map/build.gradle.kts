@@ -36,7 +36,10 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.okhttp)
-    implementation(libs.maplibre.android.sdk)
+    implementation(libs.maplibre.android.sdk) {
+        // foss variants must never contain Google Play services, even transitively.
+        exclude(group = "com.google.android.gms")
+    }
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 

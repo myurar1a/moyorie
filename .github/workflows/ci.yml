@@ -41,8 +41,27 @@ jobs:
       - name: Make scripts executable
         run: chmod +x ./gradlew ./scripts/verify_variants.sh
 
-      - name: Pure Kotlin unit tests (:core:model, :core:engine)
-        run: ./gradlew :core:model:test :core:engine:test
+      - name: Secret scan (tracked files)
+        run: |
+          # Google API keys, PEM private keys, and hard-coded MAPS_API_KEY values.
+          if git grep -nE 'AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|MAPS_API_KEY[[:space:]]*=[[:space:]]*[^[:space:]"]' -- . ':!.github/workflows/ci.yml'; then
+            echo "FAIL: possible secret found in tracked files"
+            exit 1
+          fi
+          echo "OK: no secrets in tracked files"
+
+      - name: Pure Kotlin unit tests (:core:model, :core:engine, :core:common)
+        run: ./gradlew :core:model:test :core:engine:test :core:common:test
+
+      - name: Android unit tests (database, network, map, features)
+        run: |
+          ./gradlew \
+            :core:database:testDebugUnitTest \
+            :core:network:testDebugUnitTest \
+            :core:map:testDebugUnitTest \
+            :feature:tracking:testDebugUnitTest \
+            :feature:records:testDebugUnitTest \
+            :feature:settings:testDebugUnitTest
 
       - name: Assemble all 5 valid Debug variants (no MAPS_API_KEY)
         run: |
@@ -53,8 +72,20 @@ jobs:
             :app:assemblePlayPrivilegedDirectDebug \
             :app:assembleFossPrivilegedDirectDebug
 
-      - name: Verify variant manifest & dependency isolation
+      - name: Assemble Release + bundle (playStandardStore, R8/AAB checks)
+        run: |
+          ./gradlew \
+            :app:assemblePlayStandardStoreRelease \
+            :app:bundlePlayStandardStoreRelease
+
+      - name: Verify variant manifest, dependency & DEX isolation
         run: ./scripts/verify_variants.sh
+
+      # Lint is advisory until the existing baseline is clean; promote to a
+      # hard gate once it passes (docs/05).
+      - name: Lint (advisory)
+        continue-on-error: true
+        run: ./gradlew :app:lintPlayStandardStoreDebug
 
       - name: Verify disabled variants are not generated
         run: |

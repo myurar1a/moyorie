@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -41,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +54,7 @@ import io.github.myurar1a.moyorie.core.map.MapCallbacks
 import io.github.myurar1a.moyorie.core.map.MapCameraState
 import io.github.myurar1a.moyorie.core.map.MapClusterSelection
 import io.github.myurar1a.moyorie.core.map.MapRenderer
+import io.github.myurar1a.moyorie.core.model.BoundingBox
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.Station
@@ -76,8 +79,13 @@ fun HomeScreen(
     onMyLocationClicked: () -> Unit,
     onResetNorth: () -> Unit,
     onClearTrack: () -> Unit,
-    onCameraMoved: (MapCameraState) -> Unit,
+    onCameraMoved: (MapCameraState, BoundingBox?) -> Unit,
+    onUserCameraGesture: () -> Unit,
     onClusterTapped: (MapClusterSelection) -> Unit,
+    onStyleLoadFailed: (String) -> Unit,
+    onRetryMapStyle: () -> Unit,
+    onDismissError: () -> Unit,
+    onDismissStyleError: () -> Unit,
     onSelectStation: (Station) -> Unit,
     onClearSelection: () -> Unit,
     onToggleManualAccess: (Station) -> Unit,
@@ -89,10 +97,19 @@ fun HomeScreen(
         uiState = uiState,
         mapContent = { mapMod ->
             renderer.Render(
-                payload = uiState.mapPayload,
+                // Camera/command/retry are merged from the latest UI state so
+                // a programmatic move or follow update is not delayed until
+                // the next (potentially heavy) overlay data refresh.
+                payload = uiState.mapPayload.copy(
+                    camera = uiState.camera,
+                    cameraCommand = uiState.cameraCommand,
+                    styleRetrySequence = uiState.styleRetrySequence,
+                ),
                 callbacks = MapCallbacks(
                     onCameraMoved = onCameraMoved,
+                    onUserCameraGesture = onUserCameraGesture,
                     onClusterTapped = onClusterTapped,
+                    onStyleLoadFailed = onStyleLoadFailed,
                 ),
                 modifier = mapMod,
             )
@@ -115,6 +132,9 @@ fun HomeScreen(
         onToggleManualAccess = onToggleManualAccess,
         onToggleTarget = onToggleTarget,
         onSearchQueryChanged = onSearchQueryChanged,
+        onRetryMapStyle = onRetryMapStyle,
+        onDismissError = onDismissError,
+        onDismissStyleError = onDismissStyleError,
         modifier = modifier,
     )
 }
@@ -142,11 +162,23 @@ fun HomeScreenContent(
     onToggleManualAccess: (Station) -> Unit,
     onToggleTarget: (Station) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
+    onRetryMapStyle: () -> Unit = {},
+    onDismissError: () -> Unit = {},
+    onDismissStyleError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var sheetStage by remember { mutableStateOf(BottomSheetStage.COLLAPSED) }
-    var showLayersSheet by remember { mutableStateOf(false) }
-    var showSearchSheet by remember { mutableStateOf(false) }
+    var sheetStage by rememberSaveable { mutableStateOf(BottomSheetStage.COLLAPSED) }
+    var showLayersSheet by rememberSaveable { mutableStateOf(false) }
+    var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+    // Station whose access record is pending removal confirmation.
+    var pendingAccessRemoval by remember { mutableStateOf<Station?>(null) }
+    val requestToggleAccess: (Station) -> Unit = { station ->
+        if (station.stationId in uiState.accessedStationIds) {
+            pendingAccessRemoval = station
+        } else {
+            onToggleManualAccess(station)
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -192,7 +224,7 @@ fun HomeScreenContent(
                                     isAccessed = selected.stationId in uiState.accessedStationIds,
                                     isTarget = selected.stationId in uiState.targetStationIds,
                                     onSelectCandidate = onSelectStation,
-                                    onToggleAccess = { onToggleManualAccess(selected) },
+                                    onToggleAccess = { requestToggleAccess(selected) },
                                     onToggleTarget = { onToggleTarget(selected) },
                                     onClose = onClearSelection,
                                 )
@@ -294,7 +326,7 @@ fun HomeScreenContent(
                             isAccessed = selected.stationId in uiState.accessedStationIds,
                             isTarget = selected.stationId in uiState.targetStationIds,
                             onSelectCandidate = onSelectStation,
-                            onToggleAccess = { onToggleManualAccess(selected) },
+                            onToggleAccess = { requestToggleAccess(selected) },
                             onToggleTarget = { onToggleTarget(selected) },
                             onClose = onClearSelection,
                             modifier = Modifier
@@ -396,7 +428,68 @@ fun HomeScreenContent(
                     }
                 }
             }
+
+            // Error banners (refresh failure / map style failure with retry)
+            if (uiState.errorMessage != null || uiState.mapStyleError != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    uiState.mapStyleError?.let { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = onRetryMapStyle) { Text("再試行") }
+                                TextButton(onClick = onDismissStyleError) { Text("閉じる") }
+                            }
+                        }
+                    }
+                    uiState.errorMessage?.let { msg ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(msg, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = onDismissError) { Text("閉じる") }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+
+    pendingAccessRemoval?.let { station ->
+        AlertDialog(
+            onDismissRequest = { pendingAccessRemoval = null },
+            title = { Text("アクセス記録の解除") },
+            text = { Text("${station.name} のアクセス記録を解除しますか？回数や履歴は失われます。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAccessRemoval = null
+                    onToggleManualAccess(station)
+                }) { Text("解除する") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAccessRemoval = null }) { Text("キャンセル") }
+            },
+        )
     }
 
     if (showLayersSheet) {
@@ -451,9 +544,13 @@ fun HomeScreenContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("駅検索（端末内オフライン）", style = MaterialTheme.typography.titleMedium)
+                var searchText by rememberSaveable { mutableStateOf(uiState.searchQuery) }
                 OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchQueryChanged,
+                    value = searchText,
+                    onValueChange = { value ->
+                        searchText = value
+                        onSearchQueryChanged(value)
+                    },
                     label = { Text("駅名・かな・路線名（正式名含む）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

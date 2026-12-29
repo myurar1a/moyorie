@@ -51,6 +51,38 @@ object SettingsRules {
 
     fun shouldShowSubSecondNote(minIntervalMs: Long): Boolean = minIntervalMs < 1_000L
 
+    /**
+     * Validates a custom MapLibre style URL before it is persisted. Only
+     * https URLs with a host are accepted: the style document and the tiles
+     * it references disclose the viewed area to that host, so plain http
+     * (and half-typed URLs) must never reach the map. Returns an error
+     * message, or null when valid.
+     */
+    fun validateStyleUrl(raw: String): String? {
+        val url = raw.trim()
+        if (url.isEmpty()) return "URLを入力してください"
+        if (url.any { it.isWhitespace() }) return "URLに空白を含めることはできません"
+        if (!url.startsWith("https://", ignoreCase = true)) return "https:// で始まるURLのみ使用できます"
+        val host = url.substring("https://".length).substringBefore('/').substringBefore('?')
+        if (host.isEmpty() || !host.contains('.')) return "ホスト名を含むURLを入力してください"
+        return null
+    }
+
+    // Slider ranges for settings that previously had no UI. Values are
+    // clamped here so a restored backup with out-of-range values cannot
+    // push a slider outside its range.
+    fun clampMinDistanceMeters(v: Float): Float = v.coerceIn(0f, 100f)
+    fun clampAutoFillMaxAccuracyMeters(v: Float): Float = v.coerceIn(10f, 500f)
+    fun clampTrackLogMinIntervalMs(v: Long): Long = v.coerceIn(1_000L, 60_000L)
+    fun clampTrackLogMinDistanceMeters(v: Float): Float = v.coerceIn(0f, 200f)
+    fun clampTrackLogAccuracyFilterMeters(v: Float): Float = v.coerceIn(10f, 500f)
+    fun clampTrackRetentionDays(v: Int): Int = v.coerceIn(1, 365)
+    fun clampTrackMaxSizeMb(v: Int): Int = v.coerceIn(5, 500)
+    fun clampNearbyRadiusKm(v: Double): Double = v.coerceIn(0.5, 50.0)
+    fun clampDefaultTargetRadiusMeters(v: Int): Int = v.coerceIn(50, 2_000)
+    fun clampTtsSpeechRate(v: Float): Float = v.coerceIn(0.5f, 2.0f)
+    fun clampBannerDurationSec(v: Int): Int = v.coerceIn(1, 15)
+
     fun buildLicenseCreditsText(includesExtra: Boolean): String = buildString {
         appendLine("ライセンス: CC BY-SA 4.0（クリエイティブ・コモンズ 表示 - 継承 4.0 国際）")
         appendLine("データ元: Seo-4d696b75/station_database")

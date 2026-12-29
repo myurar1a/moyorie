@@ -22,11 +22,12 @@
   - ゲーム規約違反・不正行為につながる機能（Mock Locationによる位置情報偽装、他アプリのメモリ改ざん・フック等）。
 
 ### 2.2 プライバシー方針（Play Data Safety 対策）
-- 位置情報、移動記録（GPSログ）、アクセス済み駅データ、指定駅、設定情報は **完全端末内処理** とし、外部サーバーへ一切送信しない。
-- アプリが行う外部通信は以下の3用途に限定する（データ送信は行わない）：
-  1. 駅データ更新取得（GitHub `station_database`）
-  2. 地図タイル取得（OpenFreeMap / Google Maps / ユーザー指定スタイルURL）
+- 位置情報、移動記録（GPSログ）、アクセス済み駅データ、指定駅、設定情報は **完全端末内処理** とし、これらの内容を外部サーバーへ送信しない。
+- アプリが行う外部通信は以下の3用途に限定する。いずれも「取得」専用だが、通信に伴い相手先へIPアドレスとUser-Agentが渡る点は申告・説明上「送信なし」とは言わない：
+  1. 駅データ更新取得（GitHub `station_database`。IPアドレス・User-Agent・ETagがGitHubへ渡る）
+  2. 地図タイル取得（OpenFreeMap / Google Maps / ユーザー指定スタイルURL。**表示範囲に対応するタイル座標**とIPアドレスがタイル事業者へ渡るため、表示範囲のおおよその位置は事業者に知られ得る。スタイルURLをユーザーが変更した場合はそのホストが相手先になる）
   3. アプリ更新確認・APK取得（※GitHub直接配布 `direct` バリアントのみ）
+- Play Data Safety / F-Droid申告では、地図タイル取得に伴う上記の開示を踏まえて申告すること。
 
 ## 3. 技術スタック・OS要件・秘匿情報管理
 - **言語 / UI**：Kotlin / Jetpack Compose（Material 3 / `WindowSizeClass` ベース Adaptive UI）
@@ -63,6 +64,8 @@ AGP の `androidComponents { beforeVariants { ... } }` で無効な3組み合わ
 | 4 | **`playPrivilegedDirect`** | `io.github.myurar1a.moyorie.privileged` | GitHub Releases | **あり** | **あり** | **あり (`Github`)** |
 | 5 | **`fossPrivilegedDirect`** | `io.github.myurar1a.moyorie.foss.privileged` | GitHub Releases | **あり** | なし (`AOSP`) | **あり (`Github`)** |
 
+※表中の特権・自己更新はPhase 5の目標構成。現行実装はスタブ（`isSupported = false`）であり、敏感権限（`RECEIVE_BOOT_COMPLETED` / `REQUEST_INSTALL_PACKAGES`）と `libsu` / Shizuku依存は、実際に使うコードと同時に追加するまで宣言しない（最小権限）。
+
 ## 5. マルチモジュール＆パッケージ構成
 ベースパッケージ：`io.github.myurar1a.moyorie`
 
@@ -71,7 +74,7 @@ moyorie/
 ├── app/                         # Application, Manifest統合, 3Dフレーバー結合, MainActivity, TileService
 ├── core/
 │   ├── model/                   # [Pure Kotlin] ドメインモデル・列挙型・AppSettings・DeviceLocalState
-│   ├── common/                  # [Pure Kotlin / Minimal Android] Dispatcher, AppResult, Flow拡張
+│   ├── common/                  # [Pure Kotlin] ReadWriteMutex等の並行処理基盤
 │   ├── database/                # Room (station.db / user.db), DAO, DBスワップ, AppSettings DataStore, DeviceLocalStateDataSource, JSON/CSV I/O
 │   ├── network/                 # OkHttpによる station_database 取得ETLクライアント
 │   ├── engine/                  # [Pure Kotlin] 距離計算Strategy, 空間グリッド, ボロノイ, 正規化検索

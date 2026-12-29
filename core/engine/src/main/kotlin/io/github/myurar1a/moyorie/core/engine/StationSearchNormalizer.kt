@@ -14,9 +14,14 @@ data class StationSearchResult(
 /**
  * Normalizes and ranks Japanese station & line search queries.
  * Supports `original_name` via [Station.searchText] and line `name_formal`.
+ *
+ * Normalization follows docs/02 section 5: NFKC, strip whitespace / middle
+ * dots / hyphens, lowercase, katakana -> hiragana. The long-vowel mark `ー`
+ * is NOT stripped: it is part of the reading, and removing it conflates
+ * distinct names (e.g. `カー` vs `カ`).
  */
 object StationSearchNormalizer {
-    private val STRIP_REGEX = Regex("[\\s・･\\-ー－‐‑–—―]+")
+    private val STRIP_REGEX = Regex("[\\s・･\\-－‐‑–—―]+")
 
     fun normalize(input: String): String {
         val nfkc = Normalizer.normalize(input, Normalizer.Form.NFKC)
@@ -66,10 +71,13 @@ object StationSearchNormalizer {
             val normSearch = station.searchText
             val lines = stationLinesByStationId[station.stationId].orEmpty()
 
+            val searchTokens = normSearch.split(' ')
             val rank = when {
-                normName == q || normSearch.split(' ').firstOrNull { it == q } == q -> 1
+                // Rank 1 is station-name (or original_name) exact match only;
+                // an exact kana match is a prefix match (rank 2) per docs/02.
+                normName == q || isNameTokenExact(searchTokens, normKana, q) -> 1
                 normName.startsWith(q) || normKana.startsWith(q) ||
-                    normSearch.split(' ').any { it.startsWith(q) } -> 2
+                    searchTokens.any { it.startsWith(q) } -> 2
                 normName.contains(q) || normSearch.contains(q) && !normKana.contains(q) -> 3
                 normKana.contains(q) -> 4
                 lines.any { lineMatches(q, it) } || normalize(station.primaryLineName).contains(q) -> 5
@@ -92,6 +100,21 @@ object StationSearchNormalizer {
         )
     }
 
+    /**
+     * [Station.searchText] tokens are `name [original_name] name_kana`.
+     * The original_name token (when present) counts as a name for exact
+     * matching; the trailing kana token does not.
+     */
+    private fun isNameTokenExact(tokens: List<String>, normKana: String, q: String): Boolean {
+        if (tokens.isEmpty()) return false
+        if (tokens[0] == q) return true
+        // Three tokens => tokens[1] is original_name. Two tokens with
+        // tokens[1] != kana also means original_name (kana token was a
+        // duplicate/empty and dropped); two tokens ending in kana does not.
+        return tokens.size >= 2 && tokens[1] == q &&
+            (tokens.size >= 3 || tokens[1] != normKana)
+    }
+
     private fun lineMatches(normalizedQuery: String, line: LineSearchTarget): Boolean {
         if (normalize(line.name).contains(normalizedQuery)) return true
         if (normalize(line.nameKana).contains(normalizedQuery)) return true
@@ -102,7 +125,9 @@ object StationSearchNormalizer {
 
     private fun katakanaToHiragana(text: String): String = buildString(text.length) {
         for (ch in text) {
-            if (ch in '\u30A1'..'\u30F6') {
+            // U+30A1..U+30FA plus iteration marks U+30FD/U+30FE. Excludes
+            // U+30FB (・, stripped separately) and U+30FC (ー, kept).
+            if (ch in '\u30A1'..'\u30FA' || ch == '\u30FD' || ch == '\u30FE') {
                 append((ch.code - 0x60).toChar())
             } else {
                 append(ch)

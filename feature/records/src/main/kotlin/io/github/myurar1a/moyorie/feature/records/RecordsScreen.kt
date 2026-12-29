@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +62,12 @@ fun RecordsScreen(
     onRunCsvDryRun: (CsvColumnMapping) -> Unit,
     onCommitCsv: (List<CsvResolutionResult.Resolved>) -> Unit,
     onDismissMessage: () -> Unit,
+    onConfirmRestore: () -> Unit = {},
+    onCancelRestore: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Default sub-tab MUST be ACCESS_HISTORY per real-device feedback #11.
-    var selectedTab by remember { mutableStateOf(uiState.defaultTab) }
+    var selectedTab by rememberSaveable { mutableStateOf(uiState.defaultTab) }
     val tabs = RecordsTab.entries
 
     Surface(
@@ -135,6 +138,30 @@ fun RecordsScreen(
             }
         }
     }
+
+    uiState.pendingRestoreMode?.let { mode ->
+        AlertDialog(
+            onDismissRequest = onCancelRestore,
+            title = { Text(if (mode == BackupRestoreMode.OVERWRITE) "上書き復元の確認" else "マージ復元の確認") },
+            text = {
+                Text(
+                    if (mode == BackupRestoreMode.OVERWRITE) {
+                        "選択したファイルの内容で、現在のアクセス記録・指定駅・設定をすべて置き換えます。現在の記録は失われます。実行しますか？"
+                    } else {
+                        "選択したファイルのアクセス記録・指定駅を現在の記録へ統合し、設定を適用します。実行しますか？"
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmRestore, enabled = !uiState.isRestoring) {
+                    Text(if (mode == BackupRestoreMode.OVERWRITE) "上書き復元する" else "マージ復元する")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelRestore) { Text("キャンセル") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -157,6 +184,23 @@ private fun AccessHistorySection(
         return
     }
     val formatter = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN) }
+    var pendingDelete by remember { mutableStateOf<StationAccessEntity?>(null) }
+    pendingDelete?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("アクセス記録の削除") },
+            text = { Text("${item.stationNameSnapshot} のアクセス記録（${item.accessCount}回）を削除しますか？履歴は失われます。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    onDelete(item.stationId)
+                }) { Text("削除する") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("キャンセル") }
+            },
+        )
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -189,7 +233,7 @@ private fun AccessHistorySection(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                TextButton(onClick = { onDelete(item.stationId) }) {
+                TextButton(onClick = { pendingDelete = item }) {
                     Text("削除")
                 }
             }
@@ -206,6 +250,40 @@ private fun TrackLogSection(
     onDeleteAll: () -> Unit,
 ) {
     val formatter = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.JAPAN) }
+    var pendingDeleteSession by remember { mutableStateOf<TrackSessionSummary?>(null) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    pendingDeleteSession?.let { session ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSession = null },
+            title = { Text("移動セッションの削除") },
+            text = { Text("この移動セッション（${session.pointCount}点）を削除しますか？元に戻せません。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteSession = null
+                    onDeleteSession(session.sessionId)
+                }) { Text("削除する") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSession = null }) { Text("キャンセル") }
+            },
+        )
+    }
+    if (showDeleteAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllConfirm = false },
+            title = { Text("移動記録の一括削除") },
+            text = { Text("保存されている移動記録 ${uiState.trackPointCount} 点をすべて削除しますか？元に戻せません。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteAllConfirm = false
+                    onDeleteAll()
+                }) { Text("すべて削除する") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("キャンセル") }
+            },
+        )
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -221,7 +299,7 @@ private fun TrackLogSection(
                         Button(onClick = { onViewSession(null) }, enabled = uiState.trackPointCount >= 2) {
                             Text("全軌跡を表示")
                         }
-                        OutlinedButton(onClick = onDeleteAll, enabled = uiState.trackPointCount > 0 && !uiState.isVacuumRunning) {
+                        OutlinedButton(onClick = { showDeleteAllConfirm = true }, enabled = uiState.trackPointCount > 0 && !uiState.isVacuumRunning) {
                             Text("一括削除")
                         }
                     }
@@ -256,7 +334,7 @@ private fun TrackLogSection(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        TextButton(onClick = { onDeleteSession(session.sessionId) }) { Text("削除") }
+                        TextButton(onClick = { pendingDeleteSession = session }) { Text("削除") }
                     }
                 }
             }
@@ -283,8 +361,8 @@ private fun TrackLogSection(
 
 @Composable
 private fun AchievementSection(summary: AchievementSummary) {
-    var prefExpanded by remember { mutableStateOf(true) }
-    var lineExpanded by remember { mutableStateOf(false) }
+    var prefExpanded by rememberSaveable { mutableStateOf(true) }
+    var lineExpanded by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -363,10 +441,27 @@ private fun SearchAndBackupSection(
     onRunDryRun: (CsvColumnMapping) -> Unit,
     onCommitCsv: (List<CsvResolutionResult.Resolved>) -> Unit,
 ) {
-    var nameCol by remember { mutableStateOf("0") }
-    var lineCol by remember { mutableStateOf("1") }
-    var tsCol by remember { mutableStateOf("") }
-    var countCol by remember { mutableStateOf("") }
+    var nameCol by rememberSaveable { mutableStateOf("0") }
+    var lineCol by rememberSaveable { mutableStateOf("1") }
+    var tsCol by rememberSaveable { mutableStateOf("") }
+    var countCol by rememberSaveable { mutableStateOf("") }
+    var pendingAccessRemoval by remember { mutableStateOf<Station?>(null) }
+    pendingAccessRemoval?.let { station ->
+        AlertDialog(
+            onDismissRequest = { pendingAccessRemoval = null },
+            title = { Text("アクセス記録の解除") },
+            text = { Text("${station.name} のアクセス記録を解除しますか？回数や履歴は失われます。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAccessRemoval = null
+                    onToggleManualAccess(station)
+                }) { Text("解除する") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAccessRemoval = null }) { Text("キャンセル") }
+            },
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -375,9 +470,13 @@ private fun SearchAndBackupSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
+            var searchText by rememberSaveable { mutableStateOf(uiState.searchQuery) }
             OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = onSearchQueryChanged,
+                value = searchText,
+                onValueChange = { value ->
+                    searchText = value
+                    onSearchQueryChanged(value)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("駅名・かな・正式路線名で検索") },
                 singleLine = true,
@@ -400,7 +499,9 @@ private fun SearchAndBackupSection(
                     Text(st.primaryLineName, style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(onClick = { onToggleManualAccess(st) }) {
+                    OutlinedButton(onClick = {
+                        if (accessed) pendingAccessRemoval = st else onToggleManualAccess(st)
+                    }) {
                         Text(if (accessed) "済" else "記録")
                     }
                     OutlinedButton(onClick = { onToggleTarget(st) }) {
@@ -417,8 +518,8 @@ private fun SearchAndBackupSection(
                     Text("アクセス記録・指定駅・設定を保存します（移動記録と画面位置は対象外）。", style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onExportJson) { Text("出力") }
-                        OutlinedButton(onClick = { onImportJson(BackupRestoreMode.MERGE) }) { Text("マージ復元") }
-                        OutlinedButton(onClick = { onImportJson(BackupRestoreMode.OVERWRITE) }) { Text("上書き復元") }
+                        OutlinedButton(onClick = { onImportJson(BackupRestoreMode.MERGE) }, enabled = !uiState.isRestoring) { Text("マージ復元") }
+                        OutlinedButton(onClick = { onImportJson(BackupRestoreMode.OVERWRITE) }, enabled = !uiState.isRestoring) { Text("上書き復元") }
                     }
                 }
             }
@@ -427,7 +528,9 @@ private fun SearchAndBackupSection(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("汎用CSVインポート（UTF-8 / Shift_JIS 自動判別）", style = MaterialTheme.typography.titleMedium)
-                    Button(onClick = onPickCsv) { Text("CSVファイルを選択") }
+                    Button(onClick = onPickCsv, enabled = !uiState.isCsvBusy) {
+                        Text(if (uiState.isCsvBusy) "処理中..." else "CSVファイルを選択")
+                    }
 
                     uiState.csvPreview?.let { preview ->
                         Text("判定文字コード: ${preview.charsetName}", style = MaterialTheme.typography.labelMedium)
@@ -441,6 +544,7 @@ private fun SearchAndBackupSection(
                             OutlinedTextField(value = countCol, onValueChange = { countCol = it }, label = { Text("回数列") }, modifier = Modifier.weight(1f))
                         }
                         Button(
+                            enabled = !uiState.isCsvBusy,
                             onClick = {
                                 onRunDryRun(
                                     CsvColumnMapping(
@@ -459,7 +563,7 @@ private fun SearchAndBackupSection(
                         plan.needsReview.take(10).forEach { nr ->
                             Text("要確認 [${nr.rowIndex}]: ${nr.rawRow.joinToString(",")} → 候補 ${nr.candidates.joinToString("/") { it.name }}", style = MaterialTheme.typography.bodySmall)
                         }
-                        Button(onClick = { onCommitCsv(emptyList()) }, enabled = plan.resolved.isNotEmpty()) {
+                        Button(onClick = { onCommitCsv(emptyList()) }, enabled = plan.resolved.isNotEmpty() && !uiState.isCsvBusy) {
                             Text("解決済 ${plan.resolved.size} 件を保存")
                         }
                     }

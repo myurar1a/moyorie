@@ -18,9 +18,17 @@ import kotlin.math.hypot
 object VoronoiGenerator {
     const val MAX_SEEDS = 450
     const val MAX_VIEWPORT_SPAN_LAT_DEG = 1.5
-    // Wide outer margins so clipped Voronoi borders sit off-screen (eliminating visible square edges).
+
+    // Wide outer margins so clipped Voronoi borders sit off-screen
+    // (eliminating visible square edges). In dense areas the seed margin is
+    // shrunk stepwise toward the design minimum (docs/02: +35% seeds /
+    // +20% clip) so the MAX_SEEDS suppression threshold is reached at the
+    // designed zoom level instead of much earlier.
     const val SEED_MARGIN_FRACTION = 0.85
+    const val MIN_SEED_MARGIN_FRACTION = 0.35
     const val CLIP_MARGIN_FRACTION = 0.65
+    const val MIN_CLIP_MARGIN_FRACTION = 0.20
+    private val SEED_MARGIN_STEPS = listOf(0.85, 0.65, 0.50, MIN_SEED_MARGIN_FRACTION)
     const val CLUSTER_DISTANCE_METERS = 0.5
     private const val EARTH_RADIUS_M = 6_371_000.0
     private const val DEG_TO_RAD = PI / 180.0
@@ -36,20 +44,31 @@ object VoronoiGenerator {
             return VoronoiResult.ZoomOutSuppressed("viewportSpanLatDeg=$spanLat > $MAX_VIEWPORT_SPAN_LAT_DEG")
         }
 
-        val seedRect = viewport.expandedByFraction(SEED_MARGIN_FRACTION)
-        val merged = LinkedHashMap<String, Station>()
-        for (s in extraSeedStations) {
-            if (s.isEkimemoActive) merged[s.stationId] = s
-        }
-        for (s in grid.activeStationsInRect(seedRect)) {
-            merged[s.stationId] = s
-        }
-
         val centerLat = (viewport.minLat + viewport.maxLat) * 0.5
         val centerLng = (viewport.minLng + viewport.maxLng) * 0.5
         val cosCenterLat = cos(centerLat * DEG_TO_RAD)
 
-        val seeds = clusterStations(merged.values.toList(), centerLat, centerLng, cosCenterLat)
+        var chosenSeedMargin = MIN_SEED_MARGIN_FRACTION
+        var seeds: List<VoronoiSeed> = emptyList()
+        for (margin in SEED_MARGIN_STEPS) {
+            val seedRect = viewport.expandedByFraction(margin)
+            val merged = LinkedHashMap<String, Station>()
+            for (s in extraSeedStations) {
+                if (s.isEkimemoActive) merged[s.stationId] = s
+            }
+            for (s in grid.activeStationsInRect(seedRect)) {
+                merged[s.stationId] = s
+            }
+            // Cheap pre-check: skip clustering an oversized set when a
+            // narrower margin may still fit under the seed cap.
+            if (merged.size > MAX_SEEDS && margin > MIN_SEED_MARGIN_FRACTION) continue
+            val clustered = clusterStations(
+                merged.values.toList(), centerLat, centerLng, cosCenterLat,
+            )
+            chosenSeedMargin = margin
+            seeds = clustered
+            if (clustered.size <= MAX_SEEDS) break
+        }
         if (seeds.size > MAX_SEEDS) {
             return VoronoiResult.ZoomOutSuppressed("seeds.size=${seeds.size} > $MAX_SEEDS")
         }
@@ -57,7 +76,9 @@ object VoronoiGenerator {
             return VoronoiResult.Success(emptyList())
         }
 
-        val clipRect = viewport.expandedByFraction(CLIP_MARGIN_FRACTION)
+        val clipMargin = (chosenSeedMargin - 0.20)
+            .coerceIn(MIN_CLIP_MARGIN_FRACTION, CLIP_MARGIN_FRACTION)
+        val clipRect = viewport.expandedByFraction(clipMargin)
         val clipMinX = projectX(clipRect.minLng, centerLng, cosCenterLat)
         val clipMaxX = projectX(clipRect.maxLng, centerLng, cosCenterLat)
         val clipMinY = projectY(clipRect.minLat, centerLat)

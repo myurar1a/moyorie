@@ -17,6 +17,11 @@
     - 通常起動（`USER_ACTIVITY` / `QUICK_TILE`）：`FOREGROUND_SERVICE_TYPE_LOCATION or FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`。
     - **`BOOT_COMPLETED` 起動**：Android 15+ の全面禁止クラッシュ回避のため **`FOREGROUND_SERVICE_TYPE_LOCATION` のみ** を渡し、`isAudioHardeningRestricted = true` とする。ユーザーが `MainActivity` を開いた際（`ACTION_REFRESH_FOREGROUND_CAPABILITY` 受信時）に `LOCATION or MEDIA_PLAYBACK` へ昇格させ、`isAudioHardeningRestricted = false` に解除する。
 - **Single Source of Truth**：測位・最寄り駅判定・自動塗りつぶし・通知・オーバーレイ・TTSをServiceが一元管理し、UIは `StateFlow<TrackingState>`（`Stopped` / `Running` / `Paused`）を購読する。
+- **ライフサイクル不変条件（第2回品質修正で確定）**：
+  - 停止中への `PAUSE` / `STOP` / `REFRESH` / TTSテスト等はサービスを幽霊状態で残さず即終了する。TTSテストは停止中は測位を開始せず直接発話する。
+  - `START_NOT_STICKY` とする。セッション状態（Paused・BOOT時音声制限）は永続化されていないため、sticky再起動で通常開始として復活させない。
+  - 状態遷移ごとに世代番号を進め、処理中fixの通知・バナー・TTS・snapshot反映は現世代の場合のみコミットする。
+  - 位置情報ストリームは正常終了しない契約とし、失敗は例外終了→エラー表示＋有界バックオフで再購読する（無言で `Running` のまま止まらない）。
 - **一時停止（Pause）の振る舞い**：`stopForeground()` は呼ばず、`LocationSource` Flow購読のみ停止して常駐通知を「一時停止中（再開 / 終了ボタン付き）」へ更新する（WIU・前回駅記憶・クールダウン・接近ヒステリシス状態を維持）。
 - **判定と記録のフィルタ分離**：最寄り駅判定・通知・自動塗りつぶしはデフォルトでGPSジャンプ（ワープ）を除外せず全採用。移動記録（`track_points`）は独立間引き・精度しきい値フィルタを適用。
 - **指定駅接近アラート「進入エッジ発火」＆ヒステリシス**：

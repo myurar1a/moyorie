@@ -24,7 +24,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +37,7 @@ import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.DbMetadata
 import io.github.myurar1a.moyorie.core.model.DistanceMode
 import io.github.myurar1a.moyorie.core.model.MapEngine
+import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
 import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TtsTargetFilter
@@ -49,15 +52,16 @@ fun SettingsScreen(
     onTestTtsSpeak: () -> Unit,
     onReopenOnboarding: () -> Unit,
     onDismissDbMessage: () -> Unit,
+    onDismissSettingsMessage: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val s = uiState.settings
     val extraCount = uiState.metadata?.extraStationCount ?: 0
     val advanced = SettingsRules.evaluateAdvanced(s, uiState.archivedAccessedCount, extraCount)
 
-    var showExtraEnableDialog by remember { mutableStateOf(false) }
-    var showExtraDisableDialog by remember { mutableStateOf(false) }
-    var newPkgInput by remember { mutableStateOf("") }
+    var showExtraEnableDialog by rememberSaveable { mutableStateOf(false) }
+    var showExtraDisableDialog by rememberSaveable { mutableStateOf(false) }
+    var newPkgInput by rememberSaveable { mutableStateOf("") }
     var customCooldownInput by remember(s.reNotifyCooldownMinutes) {
         mutableStateOf(s.reNotifyCooldownMinutes.toString())
     }
@@ -73,14 +77,28 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            uiState.settingsStatusMessage?.let { msg ->
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(msg, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = onDismissSettingsMessage) { Text("閉じる") }
+                        }
+                    }
+                }
+            }
             // 1. Tracking & logging
             item {
                 AccordionSectionCard(title = "測位・記録", initiallyExpanded = true) {
                     Text("測位間隔: ${s.minIntervalMs} ms")
-                    Slider(
+                    SettingSlider(
                         value = s.minIntervalMs.toFloat().coerceIn(200f, 10_000f),
-                        onValueChange = { value -> onUpdateSettings { it.copy(minIntervalMs = value.toLong()) } },
                         valueRange = 200f..10_000f,
+                        onCommit = { value -> onUpdateSettings { it.copy(minIntervalMs = value.toLong()) } },
                     )
                     if (SettingsRules.shouldShowSubSecondNote(s.minIntervalMs)) {
                         Text(
@@ -98,6 +116,48 @@ fun SettingsScreen(
                     SwitchRow("移動記録（GPSログ）", s.trackLogEnabled) { on ->
                         onUpdateSettings { it.copy(trackLogEnabled = on) }
                     }
+                    Text("最小移動距離: ${SettingsRules.clampMinDistanceMeters(s.minDistanceMeters).toInt()} m")
+                    SettingSlider(
+                        value = SettingsRules.clampMinDistanceMeters(s.minDistanceMeters),
+                        valueRange = 0f..100f,
+                        onCommit = { v -> onUpdateSettings { it.copy(minDistanceMeters = v) } },
+                    )
+                    Text("自動記録する最大測位誤差: ${SettingsRules.clampAutoFillMaxAccuracyMeters(s.autoFillMaxAccuracyMeters).toInt()} m")
+                    SettingSlider(
+                        value = SettingsRules.clampAutoFillMaxAccuracyMeters(s.autoFillMaxAccuracyMeters),
+                        valueRange = 10f..500f,
+                        onCommit = { v -> onUpdateSettings { it.copy(autoFillMaxAccuracyMeters = v) } },
+                    )
+                    Text("移動記録の最小間隔: ${SettingsRules.clampTrackLogMinIntervalMs(s.trackLogMinIntervalMs) / 1000} 秒")
+                    SettingSlider(
+                        value = SettingsRules.clampTrackLogMinIntervalMs(s.trackLogMinIntervalMs).toFloat(),
+                        valueRange = 1_000f..60_000f,
+                        onCommit = { v -> onUpdateSettings { it.copy(trackLogMinIntervalMs = v.toLong()) } },
+                    )
+                    Text("移動記録の最小距離: ${SettingsRules.clampTrackLogMinDistanceMeters(s.trackLogMinDistanceMeters).toInt()} m")
+                    SettingSlider(
+                        value = SettingsRules.clampTrackLogMinDistanceMeters(s.trackLogMinDistanceMeters),
+                        valueRange = 0f..200f,
+                        onCommit = { v -> onUpdateSettings { it.copy(trackLogMinDistanceMeters = v) } },
+                    )
+                    Text("移動記録の誤差フィルタ: ${SettingsRules.clampTrackLogAccuracyFilterMeters(s.trackLogAccuracyFilterMeters).toInt()} m")
+                    SettingSlider(
+                        value = SettingsRules.clampTrackLogAccuracyFilterMeters(s.trackLogAccuracyFilterMeters),
+                        valueRange = 10f..500f,
+                        onCommit = { v -> onUpdateSettings { it.copy(trackLogAccuracyFilterMeters = v) } },
+                    )
+                    Text("移動記録の保持日数: ${SettingsRules.clampTrackRetentionDays(s.trackRetentionDays)} 日")
+                    SettingSlider(
+                        value = SettingsRules.clampTrackRetentionDays(s.trackRetentionDays).toFloat(),
+                        valueRange = 1f..365f,
+                        onCommit = { v -> onUpdateSettings { it.copy(trackRetentionDays = v.toInt()) } },
+                    )
+                    Text("移動記録の上限サイズ: ${SettingsRules.clampTrackMaxSizeMb(s.trackMaxSizeMb)} MB")
+                    SettingSlider(
+                        value = SettingsRules.clampTrackMaxSizeMb(s.trackMaxSizeMb).toFloat(),
+                        valueRange = 5f..500f,
+                        onCommit = { v -> onUpdateSettings { it.copy(trackMaxSizeMb = v.toInt()) } },
+                    )
                 }
             }
 
@@ -123,11 +183,34 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NearbyLimitType.entries.forEach { type ->
+                            FilterChip(
+                                selected = s.nearbyLimitType == type,
+                                onClick = { onUpdateSettings { it.copy(nearbyLimitType = type) } },
+                                label = {
+                                    Text(
+                                        when (type) {
+                                            NearbyLimitType.COUNT -> "件数"
+                                            NearbyLimitType.RADIUS -> "半径"
+                                            NearbyLimitType.BOTH -> "件数＋半径"
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    }
                     Text("周辺駅抽出数: ${s.nearbyStationCount} 駅")
-                    Slider(
-                        value = s.nearbyStationCount.toFloat(),
-                        onValueChange = { v -> onUpdateSettings { it.copy(nearbyStationCount = v.toInt()) } },
+                    SettingSlider(
+                        value = s.nearbyStationCount.toFloat().coerceIn(3f, 30f),
                         valueRange = 3f..30f,
+                        onCommit = { v -> onUpdateSettings { it.copy(nearbyStationCount = v.toInt()) } },
+                    )
+                    Text("周辺駅抽出半径: ${"%.1f".format(SettingsRules.clampNearbyRadiusKm(s.nearbyRadiusKm))} km")
+                    SettingSlider(
+                        value = SettingsRules.clampNearbyRadiusKm(s.nearbyRadiusKm).toFloat(),
+                        valueRange = 0.5f..50f,
+                        onCommit = { v -> onUpdateSettings { it.copy(nearbyRadiusKm = v.toDouble()) } },
                     )
                     SwitchRow("距離サークル（同心円）を表示", s.showRadarCircles) { on ->
                         onUpdateSettings { it.copy(showRadarCircles = on) }
@@ -143,11 +226,11 @@ fun SettingsScreen(
                         }
                     }
                     Text("サークル個数: ${s.distanceCircleCount} 個")
-                    Slider(
-                        value = s.distanceCircleCount.toFloat(),
-                        onValueChange = { v -> onUpdateSettings { it.copy(distanceCircleCount = v.toInt().coerceIn(1, 10)) } },
+                    SettingSlider(
+                        value = s.distanceCircleCount.toFloat().coerceIn(1f, 10f),
                         valueRange = 1f..10f,
                         steps = 8,
+                        onCommit = { v -> onUpdateSettings { it.copy(distanceCircleCount = v.toInt().coerceIn(1, 10)) } },
                     )
                 }
             }
@@ -181,19 +264,21 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = s.lightStyleUrl,
-                        onValueChange = { v -> onUpdateSettings { it.copy(lightStyleUrl = v) } },
-                        label = { Text("ライト地図スタイルURL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                    StyleUrlField(
+                        label = "ライト地図スタイルURL",
+                        savedValue = s.lightStyleUrl,
+                        defaultValue = AppSettings.DEFAULT_LIGHT_STYLE_URL,
+                        onApply = { v -> onUpdateSettings { it.copy(lightStyleUrl = v) } },
                     )
-                    OutlinedTextField(
-                        value = s.darkStyleUrl,
-                        onValueChange = { v -> onUpdateSettings { it.copy(darkStyleUrl = v) } },
-                        label = { Text("ダーク地図スタイルURL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
+                    StyleUrlField(
+                        label = "ダーク地図スタイルURL",
+                        savedValue = s.darkStyleUrl,
+                        defaultValue = AppSettings.DEFAULT_DARK_STYLE_URL,
+                        onApply = { v -> onUpdateSettings { it.copy(darkStyleUrl = v) } },
+                    )
+                    Text(
+                        text = "スタイルURLを変更すると、そのホストへ表示範囲に対応するタイル要求が送信されます。信頼できる事業者のURLのみ設定してください。",
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
@@ -225,6 +310,15 @@ fun SettingsScreen(
                         }) { Text("適用") }
                     }
 
+                    SwitchRow("アクセス済み駅の通知音を変える", s.distinctAccessNotification) { on ->
+                        onUpdateSettings { it.copy(distinctAccessNotification = on) }
+                    }
+                    Text("指定駅接近の既定半径: ${SettingsRules.clampDefaultTargetRadiusMeters(s.defaultTargetRadiusMeters)} m")
+                    SettingSlider(
+                        value = SettingsRules.clampDefaultTargetRadiusMeters(s.defaultTargetRadiusMeters).toFloat(),
+                        valueRange = 50f..2_000f,
+                        onCommit = { v -> onUpdateSettings { it.copy(defaultTargetRadiusMeters = v.toInt()) } },
+                    )
                     SwitchRow("音声読み上げ（TTS）", s.ttsEnabled) { on ->
                         onUpdateSettings { it.copy(ttsEnabled = on) }
                     }
@@ -251,6 +345,12 @@ fun SettingsScreen(
                     SwitchRow("読み仮名で読み上げ", s.ttsPreferKana) { on ->
                         onUpdateSettings { it.copy(ttsPreferKana = on) }
                     }
+                    Text("読み上げ速度: ${"%.1f".format(SettingsRules.clampTtsSpeechRate(s.ttsSpeechRate))} 倍")
+                    SettingSlider(
+                        value = SettingsRules.clampTtsSpeechRate(s.ttsSpeechRate),
+                        valueRange = 0.5f..2.0f,
+                        onCommit = { v -> onUpdateSettings { it.copy(ttsSpeechRate = v) } },
+                    )
                     OutlinedButton(onClick = onTestTtsSpeak) { Text("音声読み上げテスト") }
 
                     Text(
@@ -261,14 +361,21 @@ fun SettingsScreen(
                     SwitchRow("通知バナーオーバーレイ", s.bannerOverlayEnabled) { on ->
                         onUpdateSettings { it.copy(bannerOverlayEnabled = on) }
                     }
+                    Text("通知バナー表示時間: ${SettingsRules.clampBannerDurationSec(s.bannerDurationSec)} 秒")
+                    SettingSlider(
+                        value = SettingsRules.clampBannerDurationSec(s.bannerDurationSec).toFloat(),
+                        valueRange = 1f..15f,
+                        steps = 13,
+                        onCommit = { v -> onUpdateSettings { it.copy(bannerDurationSec = v.toInt()) } },
+                    )
                     SwitchRow("常駐ミニHUDオーバーレイ", s.miniHudEnabled) { on ->
                         onUpdateSettings { it.copy(miniHudEnabled = on) }
                     }
                     Text("ミニHUD透明度: ${(s.miniHudAlpha * 100).toInt()}%")
-                    Slider(
-                        value = s.miniHudAlpha,
-                        onValueChange = { v -> onUpdateSettings { it.copy(miniHudAlpha = v) } },
+                    SettingSlider(
+                        value = s.miniHudAlpha.coerceIn(0.3f, 1.0f),
                         valueRange = 0.3f..1.0f,
+                        onCommit = { v -> onUpdateSettings { it.copy(miniHudAlpha = v) } },
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         MiniHudTapAction.entries.forEach { act ->
@@ -457,13 +564,105 @@ fun SettingsScreen(
     }
 }
 
+
+/**
+ * Slider whose thumb is driven by local drag state and which persists only
+ * on release. Binding the thumb directly to the async DataStore value made
+ * it jump back during a drag, and writing on every drag event hammered
+ * DataStore with intermediate values.
+ */
+@Composable
+private fun SettingSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int = 0,
+    onCommit: (Float) -> Unit,
+) {
+    var dragValue by remember { mutableStateOf<Float?>(null) }
+    Slider(
+        value = dragValue ?: value,
+        onValueChange = { dragValue = it },
+        onValueChangeFinished = {
+            dragValue?.let(onCommit)
+            dragValue = null
+        },
+        valueRange = valueRange,
+        steps = steps,
+    )
+}
+
+/**
+ * Style URL editor with a local draft. The previous field wrote every
+ * keystroke to DataStore (dropping characters when the async value lagged,
+ * and making the map try to load each half-typed URL). The draft is only
+ * persisted on explicit apply, after https validation.
+ */
+@Composable
+private fun StyleUrlField(
+    label: String,
+    savedValue: String,
+    defaultValue: String,
+    onApply: (String) -> Unit,
+) {
+    var draft by rememberSaveable(label) { mutableStateOf(savedValue) }
+    var lastSavedValue by rememberSaveable(label) { mutableStateOf(savedValue) }
+    var error by rememberSaveable(label) { mutableStateOf<String?>(null) }
+    // Follow external changes (e.g. backup restore) only while not editing:
+    // if the draft still equals the previously saved value, it is not a
+    // user edit, so it can track the new saved value.
+    LaunchedEffect(savedValue) {
+        if (draft == lastSavedValue) {
+            draft = savedValue
+            error = null
+        }
+        lastSavedValue = savedValue
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = {
+                draft = it
+                error = null
+            },
+            label = { Text(label) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            isError = error != null,
+            supportingText = error?.let { msg -> { Text(msg) } },
+        )
+        if (draft.trim() != savedValue) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = {
+                    val validationError = SettingsRules.validateStyleUrl(draft)
+                    if (validationError != null) {
+                        error = validationError
+                    } else {
+                        onApply(draft.trim())
+                    }
+                }) { Text("適用") }
+                OutlinedButton(onClick = {
+                    draft = savedValue
+                    error = null
+                }) { Text("元に戻す") }
+            }
+        }
+        if (savedValue != defaultValue) {
+            TextButton(onClick = {
+                draft = defaultValue
+                error = null
+                onApply(defaultValue)
+            }) { Text("既定のスタイルに戻す") }
+        }
+    }
+}
+
 @Composable
 private fun AccordionSectionCard(
     title: String,
     initiallyExpanded: Boolean,
     content: @Composable () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(

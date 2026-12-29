@@ -273,7 +273,7 @@ interface UserDao {
         """
         DELETE FROM track_points
         WHERE id IN (
-            SELECT id FROM track_points ORDER BY recorded_at ASC LIMIT :limit
+            SELECT id FROM track_points ORDER BY recorded_at ASC LIMIT max(:limit, 0)
         )
         """,
     )

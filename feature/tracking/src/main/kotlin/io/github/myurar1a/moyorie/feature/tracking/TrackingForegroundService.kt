@@ -3,17 +3,18 @@ package io.github.myurar1a.moyorie.feature.tracking
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.IBinder
+import android.service.quicksettings.TileService
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
 import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
-import io.github.myurar1a.moyorie.core.database.preferences.DeviceLocalStateDataSource
 import io.github.myurar1a.moyorie.core.database.user.TargetStationEntity
 import io.github.myurar1a.moyorie.core.database.user.TrackLogMaintenanceManager
 import io.github.myurar1a.moyorie.core.database.user.TrackPointEntity
@@ -30,16 +31,20 @@ import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.overlay.OverlayController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -51,13 +56,26 @@ import javax.inject.Inject
  * Manifest declares `foregroundServiceType="location"` ONLY per docs/03 §2 primary strategy.
  * [StartTrigger] and [isAudioHardeningRestricted] are pre-wired so switching to
  * `location|mediaPlayback` dynamic gating later requires minimal diff if OEM tests demand it.
+ *
+ * Lifecycle invariants (see [decideTrackingCommand] / [TrackingSessionGate]):
+ * - Only ACTION_START from Stopped creates a session. Pause/resume/stop/refresh/
+ *   speak-test delivered to a stopped service stop the instance instead of
+ *   leaving a non-foreground ghost.
+ * - `START_NOT_STICKY`: no session state is persisted, so a sticky restart
+ *   could not restore Paused / boot audio restriction and must not silently
+ *   resume tracking as a fresh user start.
+ * - Every transition advances the session generation; in-flight fix work can
+ *   only commit notification/banner/TTS/snapshot side effects for the current
+ *   generation.
+ * - A failed or silently-completing location stream is surfaced via
+ *   `lastError` + the ongoing notification and re-subscribed with bounded
+ *   backoff while Running, instead of leaving a zombie "Running" state.
  */
 @AndroidEntryPoint
 class TrackingForegroundService : Service() {
 
     @Inject lateinit var locationSource: LocationSource
     @Inject lateinit var appSettingsDataStore: AppSettingsDataStore
-    @Inject lateinit var deviceLocalStateDataSource: DeviceLocalStateDataSource
     @Inject lateinit var userDao: UserDao
     @Inject lateinit var trackLogMaintenanceManager: TrackLogMaintenanceManager
     @Inject lateinit var stationCatalogProvider: StationCatalogProvider
@@ -67,17 +85,25 @@ class TrackingForegroundService : Service() {
     @Inject lateinit var overlayController: OverlayController
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionGate = TrackingSessionGate()
+
+    /** Serializes prune/VACUUM across fix, pause, and stop paths. */
+    private val maintenanceMutex = Mutex()
+
+    /** True while the stop-path prune/VACUUM is still running. */
+    @Volatile private var stopMaintenanceInFlight: Boolean = false
     private var locationStreamJob: Job? = null
     private var screenReceiverRegistered = false
 
     private val cooldownTracker = StationNotificationCooldownTracker()
     private val trackLogFilter = TrackLogFilter()
     private val targetAlertStates = ConcurrentHashMap<String, TargetStationAlertState>()
-    private var lastKnownTargetRadii: Map<String, Int?> = emptyMap()
-    private var lastNearestStationId: String? = null
-    private var currentSessionId: String = UUID.randomUUID().toString()
-    private var isAudioHardeningRestricted: Boolean = false
-    private var currentSettings: AppSettings = AppSettings()
+
+    @Volatile private var lastKnownTargetRadii: Map<String, Int?> = emptyMap()
+    @Volatile private var lastNearestStationId: String? = null
+    @Volatile private var currentSessionId: String = UUID.randomUUID().toString()
+    @Volatile private var isAudioHardeningRestricted: Boolean = false
+    @Volatile private var currentSettings: AppSettings = AppSettings()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -102,61 +128,81 @@ class TrackingForegroundService : Service() {
         registerReceiver(screenReceiver, filter)
         screenReceiverRegistered = true
         serviceScope.launch {
-            appSettingsDataStore.settings.collect { settings ->
-                currentSettings = settings
-                if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped) {
-                    overlayController.syncMiniHud(this@TrackingForegroundService, settings)
+            while (isActive) {
+                try {
+                    appSettingsDataStore.settings.collect { settings ->
+                        currentSettings = settings
+                        if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped) {
+                            overlayController.syncMiniHud(this@TrackingForegroundService, settings)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(LocationRetryPolicy.MAX_DELAY_MS)
                 }
             }
         }
-        // Idle startup VACUUM check if pending count already exceeded 10,000.
-        serviceScope.launch {
-            val pending = deviceLocalStateDataSource.get().pendingVacuumDeletedTrackCount
-            if (pending >= TrackLogMaintenanceManager.VACUUM_THRESHOLD_IDLE &&
-                trackingStateHolder.snapshot.value.trackingState != TrackingState.Running
-            ) {
-                runCatching {
-                    trackLogMaintenanceManager.pruneAndMaybeVacuum(
-                        retentionDays = currentSettings.trackRetentionDays,
-                        maxSizeMb = currentSettings.trackMaxSizeMb,
-                        trackingState = TrackingState.Stopped,
-                        nowMs = System.currentTimeMillis(),
-                    )
-                }
-            }
-        }
+        // Note: no idle VACUUM check here. A stopped service instance no longer
+        // lingers (see decideTrackingCommand), so pending vacuum work is done
+        // by the pause/stop prune paths; the persisted pending count in
+        // DeviceLocalState survives until then.
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                val trigger = parseStartTrigger(intent.getStringExtra(EXTRA_START_TRIGGER))
-                startTracking(trigger)
-            }
-            ACTION_PAUSE -> pauseTracking()
-            ACTION_RESUME -> resumeTracking()
-            ACTION_STOP -> stopTracking()
-            ACTION_REFRESH_FOREGROUND_CAPABILITY -> refreshForegroundCapability()
-            ACTION_SPEAK_TEST -> {
-                val text = intent.getStringExtra(EXTRA_TEST_UTTERANCE)
-                    ?: "moyorie の音声テストです。位置情報フォアグラウンドサービスから再生しています。"
-                if (!isAudioHardeningRestricted) {
-                    ttsController.speak(text, currentSettings.ttsSpeechRate)
-                    trackingStateHolder.update { it.copy(lastTtsSpoken = text) }
+        val command = when (intent?.action) {
+            ACTION_START -> TrackingCommand.START
+            ACTION_PAUSE -> TrackingCommand.PAUSE
+            ACTION_RESUME -> TrackingCommand.RESUME
+            ACTION_STOP -> TrackingCommand.STOP
+            ACTION_REFRESH_FOREGROUND_CAPABILITY -> TrackingCommand.REFRESH
+            ACTION_SPEAK_TEST -> TrackingCommand.SPEAK_TEST
+            else -> TrackingCommand.UNKNOWN
+        }
+        val trigger = parseStartTrigger(intent?.getStringExtra(EXTRA_START_TRIGGER))
+        val decision = decideTrackingCommand(
+            state = trackingStateHolder.snapshot.value.trackingState,
+            command = command,
+            startTriggerIsBoot = trigger == StartTrigger.BOOT_COMPLETED,
+        )
+        when (decision) {
+            TrackingDecision.START_NEW -> startTracking(trigger)
+            TrackingDecision.RESUME -> resumeTracking(
+                // A fresh START from the activity/tile means the user is
+                // present, so a boot audio restriction can be lifted. A plain
+                // RESUME (notification/tile toggle) must not lift it.
+                clearAudioRestriction = command == TrackingCommand.START &&
+                    trigger != StartTrigger.BOOT_COMPLETED,
+            )
+            TrackingDecision.PAUSE -> pauseTracking()
+            TrackingDecision.STOP -> stopTracking()
+            TrackingDecision.REFRESH -> refreshForegroundCapability()
+            TrackingDecision.SPEAK_TEST -> speakTest(
+                intent?.getStringExtra(EXTRA_TEST_UTTERANCE)
+                    ?: "moyorie の音声テストです。位置情報フォアグラウンドサービスから再生しています。",
+            )
+            TrackingDecision.IGNORE -> Unit
+            TrackingDecision.IGNORE_AND_STOP_SELF -> {
+                if (stopMaintenanceInFlight) {
+                    // A stop is already finishing its prune/VACUUM and will
+                    // stopSelf when done; killing the instance now would
+                    // cancel that maintenance mid-flight.
+                    return START_NOT_STICKY
                 }
-            }
-            else -> {
-                if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped) {
-                    startTracking(StartTrigger.USER_ACTIVITY)
-                }
+                sessionGate.advance()
+                trackingStateHolder.update { it.copy(trackingState = TrackingState.Stopped) }
+                requestTileRefresh()
+                // stopSelf(startId): only stop if no newer command arrived.
+                stopSelf(startId)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        sessionGate.advance()
         locationStreamJob?.cancel()
         locationStreamJob = null
         if (screenReceiverRegistered) {
@@ -165,6 +211,19 @@ class TrackingForegroundService : Service() {
         }
         overlayController.detachAll(this)
         ttsController.shutdown()
+        val snapshot = trackingStateHolder.snapshot.value
+        if (snapshot.trackingState != TrackingState.Stopped) {
+            // Destroyed without an explicit stop (e.g. system reclaim while
+            // the process survives): the UI/Tile must not keep showing a
+            // session that no longer exists.
+            trackingStateHolder.update {
+                TrackingUiSnapshot(
+                    trackingState = TrackingState.Stopped,
+                    lastError = snapshot.lastError,
+                )
+            }
+        }
+        requestTileRefresh()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -185,6 +244,7 @@ class TrackingForegroundService : Service() {
     }
 
     private fun startTracking(trigger: StartTrigger) {
+        sessionGate.advance()
         currentSessionId = UUID.randomUUID().toString()
         isAudioHardeningRestricted = trigger == StartTrigger.BOOT_COMPLETED
 
@@ -196,11 +256,12 @@ class TrackingForegroundService : Service() {
         )
         if (!promoteToForegroundSafely(notification)) {
             trackingStateHolder.update {
-                it.copy(
+                TrackingUiSnapshot(
                     trackingState = TrackingState.Stopped,
                     lastError = "フォアグラウンドサービスの起動がOSに拒否されました",
                 )
             }
+            requestTileRefresh()
             stopSelf()
             return
         }
@@ -213,40 +274,59 @@ class TrackingForegroundService : Service() {
                 lastError = null,
             )
         }
+        // Show the HUD deterministically at start; the settings collector in
+        // onCreate may have emitted before the state became Running.
+        overlayController.syncMiniHud(this, currentSettings)
+        requestTileRefresh()
         subscribeLocationStream()
     }
 
     private fun pauseTracking() {
+        if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) return
         // Per docs/03 §2: NEVER call stopForeground() on Pause; keep WIU, previous station, cooldowns, hysteresis.
+        sessionGate.advance()
         locationStreamJob?.cancel()
         locationStreamJob = null
+        ttsController.stop()
 
         trackingStateHolder.update { it.copy(trackingState = TrackingState.Paused) }
         updateOngoingNotification(TrackingState.Paused, trackingStateHolder.snapshot.value.nearestStation)
+        requestTileRefresh()
 
         serviceScope.launch {
-            runCatching {
-                trackLogMaintenanceManager.pruneAndMaybeVacuum(
-                    retentionDays = currentSettings.trackRetentionDays,
-                    maxSizeMb = currentSettings.trackMaxSizeMb,
-                    trackingState = TrackingState.Paused,
-                    nowMs = System.currentTimeMillis(),
-                )
-            }
+            // Skip if resumed again before this runs: a Running-state vacuum
+            // must go through the fix path, not race track inserts here.
+            if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Paused) return@launch
+            pruneMaintenance(TrackingState.Paused, currentSettings)
         }
     }
 
-    private fun resumeTracking() {
-        if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped) {
-            startTracking(StartTrigger.USER_ACTIVITY)
-            return
+    private fun resumeTracking(clearAudioRestriction: Boolean) {
+        if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Paused) return
+        sessionGate.advance()
+        if (clearAudioRestriction && isAudioHardeningRestricted) {
+            isAudioHardeningRestricted = false
         }
-        trackingStateHolder.update { it.copy(trackingState = TrackingState.Running) }
+        trackingStateHolder.update {
+            it.copy(
+                trackingState = TrackingState.Running,
+                isAudioHardeningRestricted = isAudioHardeningRestricted,
+                lastError = null,
+            )
+        }
         updateOngoingNotification(TrackingState.Running, trackingStateHolder.snapshot.value.nearestStation)
+        overlayController.syncMiniHud(this, currentSettings)
+        requestTileRefresh()
         subscribeLocationStream()
     }
 
     private fun stopTracking() {
+        val state = trackingStateHolder.snapshot.value.trackingState
+        if (state == TrackingState.Stopped) {
+            stopSelf()
+            return
+        }
+        val stopGeneration = sessionGate.advance()
         locationStreamJob?.cancel()
         locationStreamJob = null
         cooldownTracker.reset()
@@ -254,32 +334,42 @@ class TrackingForegroundService : Service() {
         targetAlertStates.clear()
         lastKnownTargetRadii = emptyMap()
         lastNearestStationId = null
-        foregroundAppMonitor.onScreenOff()
+        foregroundAppMonitor.onTrackingStopped()
         ttsController.stop()
 
         trackingStateHolder.update {
             TrackingUiSnapshot(trackingState = TrackingState.Stopped)
         }
-
-        serviceScope.launch {
-            runCatching {
-                trackLogMaintenanceManager.pruneAndMaybeVacuum(
-                    retentionDays = currentSettings.trackRetentionDays,
-                    maxSizeMb = currentSettings.trackMaxSizeMb,
-                    trackingState = TrackingState.Stopped,
-                    nowMs = System.currentTimeMillis(),
-                )
-            }
-        }
         overlayController.detachAll(this)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        requestTileRefresh()
+
+        // Prune/VACUUM must finish before the instance dies, otherwise
+        // onDestroy cancels it mid-flight. The foreground notification is
+        // already removed above, so the user sees the stop immediately; the
+        // (non-foreground) instance only lingers for the maintenance. If the
+        // user restarts tracking meanwhile, the generation check keeps this
+        // stale stop from killing the new session.
+        stopMaintenanceInFlight = true
+        serviceScope.launch {
+            try {
+                if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped) {
+                    pruneMaintenance(TrackingState.Stopped, currentSettings)
+                }
+            } finally {
+                stopMaintenanceInFlight = false
+                if (sessionGate.isCurrent(stopGeneration) &&
+                    trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped
+                ) {
+                    stopSelf()
+                }
+            }
+        }
     }
 
     private fun refreshForegroundCapability() {
-        if (isAudioHardeningRestricted &&
-            trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped
-        ) {
+        if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped) return
+        if (isAudioHardeningRestricted) {
             isAudioHardeningRestricted = false
             trackingStateHolder.update { it.copy(isAudioHardeningRestricted = false) }
             updateOngoingNotification(
@@ -287,31 +377,116 @@ class TrackingForegroundService : Service() {
                 trackingStateHolder.snapshot.value.nearestStation,
             )
         }
+        // The user is in the activity again; overlay permission may have been
+        // granted meanwhile, so re-sync the HUD as well.
+        overlayController.syncMiniHud(this, currentSettings)
+    }
+
+    private fun speakTest(text: String) {
+        if (isAudioHardeningRestricted) return
+        ttsController.speak(text, currentSettings.ttsSpeechRate)
+        trackingStateHolder.update { it.copy(lastTtsSpoken = text) }
+    }
+
+    private suspend fun pruneMaintenance(state: TrackingState, settings: AppSettings) {
+        maintenanceMutex.withLock {
+            try {
+                trackLogMaintenanceManager.pruneAndMaybeVacuum(
+                    retentionDays = settings.trackRetentionDays,
+                    maxSizeMb = settings.trackMaxSizeMb,
+                    trackingState = state,
+                    nowMs = System.currentTimeMillis(),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Surface failures on the Running fix path via lastError;
+                // pause/stop maintenance is best-effort (pending count is
+                // persisted and retried at the next pause/stop).
+                if (state == TrackingState.Running) throw e
+            }
+        }
     }
 
     private fun subscribeLocationStream() {
         locationStreamJob?.cancel()
         locationStreamJob = serviceScope.launch {
-            appSettingsDataStore.settings
-                .map { LocationStreamConfig(it.minIntervalMs, it.minDistanceMeters) }
-                .distinctUntilChanged()
-                .collectLatest { streamConfig ->
-                    locationSource.observeLocations(streamConfig)
-                        .catch { err ->
-                            trackingStateHolder.update { it.copy(lastError = err.message) }
+            var retryAttempt = 0
+            while (isActive) {
+                try {
+                    appSettingsDataStore.settings
+                        .map { LocationStreamConfig(it.minIntervalMs, it.minDistanceMeters) }
+                        .distinctUntilChanged()
+                        .collectLatest { streamConfig ->
+                            // Each (re)subscription is a new generation: fix
+                            // work from the previous config can no longer commit.
+                            val token = sessionGate.advance()
+                            retryAttempt = 0
+                            collectLocationStream(streamConfig, token) { retryAttempt = 0 }
                         }
-                        .collect { fix ->
-                            handleLocationFix(fix)
-                        }
+                    // The settings flow must never complete while Running.
+                    throw IllegalStateException("設定ストリームが終了しました")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!isActive) break
+                    onLocationStreamFailure(e)
+                    delay(LocationRetryPolicy.delayMs(retryAttempt))
+                    retryAttempt++
                 }
+            }
         }
     }
 
-    private suspend fun handleLocationFix(fix: LocationFix) {
+    private suspend fun collectLocationStream(
+        streamConfig: LocationStreamConfig,
+        token: Long,
+        onFixReceived: () -> Unit,
+    ) {
+        locationSource.observeLocations(streamConfig).collect { fix ->
+            onFixReceived()
+            try {
+                handleLocationFix(fix, token)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // One bad fix (DB error, catalog swap race, ...) must not kill
+                // the whole stream; surface it and keep tracking.
+                if (sessionGate.isCurrent(token)) {
+                    trackingStateHolder.update {
+                        it.copy(lastError = e.message ?: "位置情報の処理に失敗しました")
+                    }
+                }
+            }
+        }
+        // LocationSource contract: the flow only terminates with an error.
+        // A normal completion is a silent stream death and is retried.
+        throw IllegalStateException("位置情報ストリームが終了しました")
+    }
+
+    private fun onLocationStreamFailure(error: Exception) {
+        val message = error.message ?: "位置情報を取得できません"
+        trackingStateHolder.update { it.copy(lastError = message) }
+        updateOngoingNotification(
+            state = TrackingState.Running,
+            nearest = trackingStateHolder.snapshot.value.nearestStation,
+            errorMessage = message,
+        )
+        requestTileRefresh()
+    }
+
+    private suspend fun handleLocationFix(fix: LocationFix, token: Long) {
+        if (!sessionGate.isCurrent(token)) return
         val settings = currentSettings
         val nowMs = System.currentTimeMillis()
         val grid = stationCatalogProvider.getOrLoadGrid()
-        if (grid.activeStations.isEmpty()) return
+        if (!sessionGate.isCurrent(token)) return
+        if (grid.activeStations.isEmpty()) {
+            trackingStateHolder.update {
+                it.copy(lastError = "駅データが空のため最寄り駅を判定できません")
+            }
+            return
+        }
 
         // Nearest-station judgment uses ONLY activeGrid (`is_ekimemo_active == 1`).
         // Default allows GPS warps (`autoFillAllowWarp == true`).
@@ -328,14 +503,17 @@ class TrackingForegroundService : Service() {
 
         val station = nearest.station
         val existingAccess = userDao.getActiveAccess(station.stationId)
-        val isAccessed = existingAccess != null
+        if (!sessionGate.isCurrent(token)) return
+        val isAccessedBefore = existingAccess != null
 
         // Foreground app suppression affects audio/vibe/TTS only.
         val suppressed = settings.suppressWhenTargetAppForeground &&
             foregroundAppMonitor.isTargetAppForeground(settings.targetAppPackages, nowMs)
 
-        // Independent track logging filter.
-        if (trackLogFilter.shouldRecord(fix, settings)) {
+        // Independent track logging filter. The fix was received while
+        // Running; persisting it even if a pause lands during the insert is
+        // correct, unlike the user-visible side effects committed below.
+        if (trackLogFilter.shouldRecord(fix, settings) && sessionGate.isCurrent(token)) {
             userDao.insertTrackPoints(
                 listOf(
                     TrackPointEntity(
@@ -349,18 +527,16 @@ class TrackingForegroundService : Service() {
                     ),
                 ),
             )
-            trackLogMaintenanceManager.pruneAndMaybeVacuum(
-                retentionDays = settings.trackRetentionDays,
-                maxSizeMb = settings.trackMaxSizeMb,
-                trackingState = TrackingState.Running,
-                nowMs = nowMs,
-            )
+            pruneMaintenance(TrackingState.Running, settings)
         }
 
         // Auto-fill recording (warp allowed by default).
         val allowedByAccuracy = settings.autoFillAllowWarp ||
             fix.accuracyMeters <= settings.autoFillMaxAccuracyMeters
-        if (settings.autoFillEnabled && allowedByAccuracy && station.stationId != lastNearestStationId) {
+        var autoFilled = false
+        if (settings.autoFillEnabled && allowedByAccuracy &&
+            station.stationId != lastNearestStationId && sessionGate.isCurrent(token)
+        ) {
             userDao.upsertAccess(
                 stationId = station.stationId,
                 eventTimestampMs = fix.timeMs,
@@ -371,101 +547,80 @@ class TrackingForegroundService : Service() {
                 lngSnapshot = station.lng,
                 nowMs = nowMs,
             )
+            autoFilled = true
         }
+        if (!sessionGate.isCurrent(token)) return
 
-        // Re-notify logic: evaluate per-station cooldown even when staying at the same station
-        // (0 min = notify on every fix; >0 min = re-notify once cooldown has elapsed).
-        lastNearestStationId = station.stationId
-        if (cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)) {
-            cooldownTracker.recordNotified(station.stationId, nowMs)
-            TrackingNotifications.postStationNotification(
-                context = this,
-                nearest = nearest,
-                isAccessed = isAccessed,
-                distinctAccessNotification = settings.distinctAccessNotification,
-                silent = suppressed,
-            )
-            if (settings.bannerOverlayEnabled) {
-                overlayController.showBanner(
-                    serviceContext = this,
+        // Access state after auto-fill: the notification/badge must not say
+        // "未アクセス" for a station this very fix just recorded.
+        val isAccessed = isAccessedBefore || autoFilled
+
+        val targetCommits = evaluateTargetStationAlerts(fix, settings, nowMs)
+        if (!sessionGate.isCurrent(token)) return
+
+        // Single atomic commit of every user-visible side effect. If a
+        // pause/stop advanced the generation while this fix was being
+        // processed, nothing below runs.
+        sessionGate.commitIfCurrent(token) {
+            lastNearestStationId = station.stationId
+            for (commit in targetCommits) {
+                targetAlertStates[commit.stationId] = commit.evaluation.nextState
+            }
+
+            // Re-notify logic: evaluate per-station cooldown even when staying
+            // at the same station (0 min = notify on every fix; >0 min =
+            // re-notify once cooldown has elapsed).
+            if (cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)) {
+                cooldownTracker.recordNotified(station.stationId, nowMs)
+                TrackingNotifications.postStationNotification(
+                    context = this,
                     nearest = nearest,
                     isAccessed = isAccessed,
-                    isTargetAlert = false,
-                    durationSec = settings.bannerDurationSec,
+                    distinctAccessNotification = settings.distinctAccessNotification,
+                    silent = suppressed,
                 )
+                if (settings.bannerOverlayEnabled) {
+                    overlayController.showBanner(
+                        serviceContext = this,
+                        nearest = nearest,
+                        isAccessed = isAccessed,
+                        isTargetAlert = false,
+                        durationSec = settings.bannerDurationSec,
+                    )
+                }
+                if (TtsSpeechPolicy.shouldSpeakNearestStation(
+                        settings = settings,
+                        isAccessed = isAccessed,
+                        isAudioHardeningRestricted = isAudioHardeningRestricted,
+                        isSuppressedByForegroundApp = suppressed,
+                    )
+                ) {
+                    val utterance = TtsSpeechPolicy.formatStationUtterance(
+                        stationName = station.name,
+                        stationKana = station.nameKana,
+                        preferKana = settings.ttsPreferKana,
+                        isTargetAlert = false,
+                        distanceMeters = nearest.distanceMeters,
+                    )
+                    ttsController.speak(utterance, settings.ttsSpeechRate)
+                    trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
+                }
             }
-            if (TtsSpeechPolicy.shouldSpeakNearestStation(
-                    settings = settings,
-                    isAccessed = isAccessed,
-                    isAudioHardeningRestricted = isAudioHardeningRestricted,
-                    isSuppressedByForegroundApp = suppressed,
-                )
-            ) {
-                val utterance = TtsSpeechPolicy.formatStationUtterance(
-                    stationName = station.name,
-                    stationKana = station.nameKana,
-                    preferKana = settings.ttsPreferKana,
-                    isTargetAlert = false,
-                    distanceMeters = nearest.distanceMeters,
-                )
-                ttsController.speak(utterance, settings.ttsSpeechRate)
-                trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
-            }
-        }
 
-        evaluateTargetStationAlerts(fix, settings, suppressed, nowMs)
-
-        trackingStateHolder.update {
-            it.copy(
-                nearestStation = nearest,
-                isNearestAccessed = isAccessed || (settings.autoFillEnabled && allowedByAccuracy),
-                lastFix = fix,
-                isSuppressedByForegroundApp = suppressed,
-                lastError = null,
-            )
-        }
-        updateOngoingNotification(TrackingState.Running, nearest)
-    }
-
-    private suspend fun evaluateTargetStationAlerts(
-        fix: LocationFix,
-        settings: AppSettings,
-        suppressed: Boolean,
-        nowMs: Long,
-    ) {
-        val targets = userDao.getAllActiveTargets()
-        reconcileTargetAlertStates(targets)
-        if (targets.isEmpty()) return
-
-        val calc = DistanceCalculators.forMode(settings.distanceMode)
-        val grid = stationCatalogProvider.getOrLoadGrid()
-        val stationById = grid.activeStations.associateBy { it.stationId }
-
-        for (target in targets) {
-            val station = stationById[target.stationId] ?: continue
-            val effectiveRadius = target.alertRadiusMeters ?: settings.defaultTargetRadiusMeters
-            val distance = calc.distanceMeters(fix.lat, fix.lng, station.lat, station.lng)
-            val evaluation = TargetAlertEvaluator.evaluate(
-                previous = targetAlertStates[target.stationId],
-                alertEnabled = target.alertEnabled == 1,
-                distanceMeters = distance,
-                effectiveRadiusMeters = effectiveRadius,
-                nowMs = nowMs,
-            )
-            targetAlertStates[target.stationId] = evaluation.nextState
-            if (evaluation.shouldFire) {
-                val nearby = NearbyStation(station, distance)
+            for (commit in targetCommits) {
+                if (!commit.evaluation.shouldFire) continue
+                val nearby = NearbyStation(commit.station, commit.distanceMeters)
                 TrackingNotifications.postTargetAlertNotification(
                     context = this,
                     nearest = nearby,
-                    effectiveRadiusMeters = effectiveRadius,
+                    effectiveRadiusMeters = commit.effectiveRadiusMeters,
                     silent = suppressed,
                 )
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
                         serviceContext = this,
                         nearest = nearby,
-                        isAccessed = userDao.getActiveAccess(station.stationId) != null,
+                        isAccessed = commit.isAccessed,
                         isTargetAlert = true,
                         durationSec = settings.bannerDurationSec,
                     )
@@ -477,17 +632,86 @@ class TrackingForegroundService : Service() {
                     )
                 ) {
                     val utterance = TtsSpeechPolicy.formatStationUtterance(
-                        stationName = station.name,
-                        stationKana = station.nameKana,
+                        stationName = commit.station.name,
+                        stationKana = commit.station.nameKana,
                         preferKana = settings.ttsPreferKana,
                         isTargetAlert = true,
-                        distanceMeters = distance,
+                        distanceMeters = commit.distanceMeters,
                     )
                     ttsController.speak(utterance, settings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
                 }
             }
+
+            trackingStateHolder.update {
+                it.copy(
+                    nearestStation = nearest,
+                    isNearestAccessed = isAccessed,
+                    lastFix = fix,
+                    isSuppressedByForegroundApp = suppressed,
+                    lastError = null,
+                )
+            }
+            updateOngoingNotification(TrackingState.Running, nearest)
         }
+    }
+
+    private data class TargetAlertCommit(
+        val stationId: String,
+        val station: io.github.myurar1a.moyorie.core.model.Station,
+        val distanceMeters: Double,
+        val effectiveRadiusMeters: Int,
+        val evaluation: TargetAlertEvaluation,
+        val isAccessed: Boolean,
+    )
+
+    /**
+     * Computes target-alert evaluations without applying them. Hysteresis
+     * state is only mutated inside the generation-gated commit, so a fix that
+     * is dropped by a pause/stop does not consume the entering edge.
+     */
+    private suspend fun evaluateTargetStationAlerts(
+        fix: LocationFix,
+        settings: AppSettings,
+        nowMs: Long,
+    ): List<TargetAlertCommit> {
+        val targets = userDao.getAllActiveTargets()
+        reconcileTargetAlertStates(targets)
+        if (targets.isEmpty()) return emptyList()
+
+        val calc = DistanceCalculators.forMode(settings.distanceMode)
+        val grid = stationCatalogProvider.getOrLoadGrid()
+        val stationById = grid.activeStations.associateBy { it.stationId }
+
+        val commits = ArrayList<TargetAlertCommit>()
+        for (target in targets) {
+            val station = stationById[target.stationId] ?: continue
+            val effectiveRadius = target.alertRadiusMeters ?: settings.defaultTargetRadiusMeters
+            val distance = calc.distanceMeters(fix.lat, fix.lng, station.lat, station.lng)
+            val evaluation = TargetAlertEvaluator.evaluate(
+                previous = targetAlertStates[target.stationId],
+                alertEnabled = target.alertEnabled == 1,
+                distanceMeters = distance,
+                effectiveRadiusMeters = effectiveRadius,
+                nowMs = nowMs,
+            )
+            val isAccessed = if (evaluation.shouldFire && settings.bannerOverlayEnabled) {
+                userDao.getActiveAccess(station.stationId) != null
+            } else {
+                false
+            }
+            commits.add(
+                TargetAlertCommit(
+                    stationId = target.stationId,
+                    station = station,
+                    distanceMeters = distance,
+                    effectiveRadiusMeters = effectiveRadius,
+                    evaluation = evaluation,
+                    isAccessed = isAccessed,
+                ),
+            )
+        }
+        return commits
     }
 
     /** Resets hysteresis state when a target station is deleted or its individual radius changes. */
@@ -526,7 +750,11 @@ class TrackingForegroundService : Service() {
         }
     }
 
-    private fun updateOngoingNotification(state: TrackingState, nearest: NearbyStation?) {
+    private fun updateOngoingNotification(
+        state: TrackingState,
+        nearest: NearbyStation?,
+        errorMessage: String? = null,
+    ) {
         if (!TrackingNotifications.canPostNotifications(this)) return
         val nm = ContextCompat.getSystemService(this, android.app.NotificationManager::class.java) ?: return
         nm.notify(
@@ -536,8 +764,26 @@ class TrackingForegroundService : Service() {
                 state = state,
                 nearest = nearest,
                 isAudioHardeningRestricted = isAudioHardeningRestricted,
+                errorMessage = errorMessage,
             ),
         )
+    }
+
+    /**
+     * The Tile only re-reads state in `onStartListening`; without this the
+     * tile keeps showing the pre-transition state until the QS panel is
+     * reopened. The tile class lives in the app module, so it is addressed by
+     * name to avoid a feature -> app dependency. The class name is the fixed
+     * FQCN (not derived from `packageName`, which carries flavor suffixes
+     * such as `.foss.direct` while the class name does not).
+     */
+    private fun requestTileRefresh() {
+        runCatching {
+            TileService.requestListeningState(
+                this,
+                ComponentName(packageName, "io.github.myurar1a.moyorie.TrackingTileService"),
+            )
+        }
     }
 
     companion object {

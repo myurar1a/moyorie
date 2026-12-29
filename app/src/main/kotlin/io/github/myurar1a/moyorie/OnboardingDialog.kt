@@ -20,12 +20,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * 4-step progressive onboarding per docs/04 §4:
@@ -39,7 +44,7 @@ fun OnboardingDialog(
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
-    var step by remember { mutableIntStateOf(0) }
+    var step by rememberSaveable { mutableIntStateOf(0) }
 
     val step1Launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -49,7 +54,19 @@ fun OnboardingDialog(
         contract = ActivityResultContracts.RequestPermission(),
     ) { step = 2 }
 
-    val isIgnoringDoze = remember(step) {
+    // Re-check on every resume: returning from the battery/overlay settings
+    // screens must refresh the status text (remember(step) alone kept the
+    // stale pre-settings value).
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val isIgnoringDoze = remember(step, resumeTick) {
         val pm = ContextCompat.getSystemService(context, PowerManager::class.java)
         pm?.isIgnoringBatteryOptimizations(context.packageName) == true
     }
@@ -93,9 +110,7 @@ fun OnboardingDialog(
                             OutlinedButton(onClick = {
                                 runCatching {
                                     context.startActivity(
-                                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                            data = Uri.parse("package:${context.packageName}")
-                                        },
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
                                     )
                                 }
                             }) { Text("バッテリー設定を開く") }

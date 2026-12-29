@@ -1,7 +1,7 @@
 # Android / Gradle
 *.iml
 .gradle/
-/local.properties
+**/local.properties
 /.idea/
 .DS_Store
 /build/
@@ -18,7 +18,15 @@
 *.jks
 
 # Secrets / keys
+.env
+.env.*
+!.env.example
 *.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
 google-services.json
 keystore.properties
 secrets.properties

@@ -12,10 +12,6 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
     }
 
-    buildFeatures {
-        aidl = true
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -24,9 +20,9 @@ android {
 
 dependencies {
     api(project(":core:privilege"))
-    implementation(libs.libsu.core)
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
+    // libsu / Shizuku are added in Phase 5 together with the code using
+    // them; unused dependencies would still ship classes and manifest
+    // components (e.g. ShizukuProvider) in privileged variants.
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 }

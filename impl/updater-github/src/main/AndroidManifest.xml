@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Declared only in direct variants; never included in store variants. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Phase 5 self-updater pending. REQUEST_INSTALL_PACKAGES is added
+         together with the PackageInstaller code; declaring it alone would
+         be an unused sensitive permission. -->
 </manifest>

@@ -52,6 +52,7 @@ import io.github.myurar1a.moyorie.core.model.DeviceLocalState
 import io.github.myurar1a.moyorie.core.model.GeoPoint
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -95,6 +98,17 @@ class OverlayController @Inject constructor(
     private val deviceLocalStateDataSource: DeviceLocalStateDataSource,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * Serializes every overlay window operation. Main-dispatcher launches
+     * alone do NOT serialize: `syncMiniHud` suspends on the DataStore read
+     * between its "already showing" check and `addView`, so two syncs (or a
+     * sync racing `detachAll`) could both add a HUD, or re-add one after a
+     * stop. Holding this mutex across the whole operation makes
+     * check-then-add and detach atomic with respect to each other.
+     */
+    private val overlayMutex = Mutex()
+    private var bannerToken: Long = 0L
 
     private var bannerView: ComposeView? = null
     private var bannerOwner: OverlayLifecycleOwner? = null
@@ -134,136 +148,173 @@ class OverlayController @Inject constructor(
         )
 
         mainScope.launch {
-            removeBanner(wm)
-            val themed = ContextThemeWrapper(serviceContext, MapR.style.Theme_Moyorie)
-            val owner = OverlayLifecycleOwner()
-            owner.moveTo(Lifecycle.State.RESUMED)
-            val view = ComposeView(themed).apply {
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-                setContent {
-                    MaterialTheme {
-                        BannerCard(payload = payload, onDismiss = { removeBanner(wm) })
+            overlayMutex.withLock {
+                // A banner queued just before a pause/stop must not appear
+                // after it; re-check the authoritative state at execution.
+                if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) {
+                    return@withLock
+                }
+                removeBanner(wm)
+                val token = ++bannerToken
+                val themed = ContextThemeWrapper(serviceContext, MapR.style.Theme_Moyorie)
+                val owner = OverlayLifecycleOwner()
+                owner.moveTo(Lifecycle.State.RESUMED)
+                val view = ComposeView(themed).apply {
+                    setViewTreeLifecycleOwner(owner)
+                    setViewTreeViewModelStoreOwner(owner)
+                    setViewTreeSavedStateRegistryOwner(owner)
+                    setContent {
+                        MaterialTheme {
+                            BannerCard(payload = payload, onDismiss = { dismissBanner(wm, token) })
+                        }
                     }
                 }
-            }
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = (computeSafeRect(wm).top + 16).coerceAtLeast(16)
-            }
-            runCatching {
-                wm.addView(view, params)
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = (computeSafeRect(wm).top + 16).coerceAtLeast(16)
+                }
+                try {
+                    wm.addView(view, params)
+                } catch (_: Exception) {
+                    owner.moveTo(Lifecycle.State.DESTROYED)
+                    return@withLock
+                }
                 bannerView = view
                 bannerOwner = owner
                 bannerDismissJob = mainScope.launch {
                     delay(durationSec.coerceIn(1, 15) * 1_000L)
-                    removeBanner(wm)
+                    dismissBanner(wm, token)
                 }
             }
         }
     }
 
-    fun syncMiniHud(serviceContext: Context, settings: AppSettings) {
-        hudSettings.value = settings
-        val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
-        if (!settings.miniHudEnabled || !canDrawOverlays(serviceContext)) {
-            mainScope.launch { removeMiniHud(wm) }
-            return
-        }
+    private fun dismissBanner(wm: WindowManager, token: Long) {
         mainScope.launch {
-            if (hudView != null) {
-                applyClampedHudLayout(wm)
-                return@launch
+            overlayMutex.withLock {
+                // Only the banner that scheduled this dismissal may be
+                // removed; a newer banner must survive an old timer.
+                if (token == bannerToken) removeBanner(wm)
             }
-            val local = deviceLocalStateDataSource.get()
-            val themed = ContextThemeWrapper(serviceContext, MapR.style.Theme_Moyorie)
-            val owner = OverlayLifecycleOwner()
-            owner.moveTo(Lifecycle.State.RESUMED)
-            val view = ComposeView(themed).apply {
-                setViewTreeLifecycleOwner(owner)
-                setViewTreeViewModelStoreOwner(owner)
-                setViewTreeSavedStateRegistryOwner(owner)
-                setContent {
-                    val snapshot by trackingStateHolder.snapshot.collectAsState()
-                    val currentSettings by hudSettings.collectAsState()
-                    val expanded by hudExpanded.collectAsState()
-                    val localState by deviceLocalStateDataSource.state.collectAsState(initial = local)
-                    MaterialTheme {
-                        MiniHudCard(
-                            nearest = snapshot.nearestStation,
-                            collapsed = localState.miniHudCollapsed,
-                            expanded = expanded,
-                            alpha = currentSettings.miniHudAlpha,
-                            onToggleCollapse = {
-                                mainScope.launch {
-                                    deviceLocalStateDataSource.updateHudPosition(
-                                        anchorEdge = localState.miniHudAnchorEdge,
-                                        posXRatio = localState.miniHudPosXRatio,
-                                        posYRatio = localState.miniHudPosYRatio,
-                                        collapsed = !localState.miniHudCollapsed,
-                                    )
-                                    applyClampedHudLayout(wm)
-                                }
-                            },
-                            onTapBody = {
-                                handleHudTap(serviceContext, wm, currentSettings)
-                            },
-                        )
+        }
+    }
+
+    fun syncMiniHud(serviceContext: Context, settings: AppSettings) {
+        val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
+        mainScope.launch {
+            overlayMutex.withLock {
+                hudSettings.value = settings
+                // Re-check at execution time: a settings emission that raced
+                // a stop must not resurrect the HUD after detachAll.
+                if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped ||
+                    !settings.miniHudEnabled || !canDrawOverlays(serviceContext)
+                ) {
+                    removeMiniHud(wm)
+                    return@withLock
+                }
+                if (hudView != null) {
+                    applyClampedHudLayout(wm)
+                    return@withLock
+                }
+                val local = deviceLocalStateDataSource.get()
+                val themed = ContextThemeWrapper(serviceContext, MapR.style.Theme_Moyorie)
+                val owner = OverlayLifecycleOwner()
+                owner.moveTo(Lifecycle.State.RESUMED)
+                val view = ComposeView(themed).apply {
+                    setViewTreeLifecycleOwner(owner)
+                    setViewTreeViewModelStoreOwner(owner)
+                    setViewTreeSavedStateRegistryOwner(owner)
+                    setContent {
+                        val snapshot by trackingStateHolder.snapshot.collectAsState()
+                        val currentSettings by hudSettings.collectAsState()
+                        val expanded by hudExpanded.collectAsState()
+                        val localState by deviceLocalStateDataSource.state.collectAsState(initial = local)
+                        MaterialTheme {
+                            MiniHudCard(
+                                nearest = snapshot.nearestStation,
+                                lastFix = snapshot.lastFix,
+                                isNearestAccessed = snapshot.isNearestAccessed,
+                                collapsed = localState.miniHudCollapsed,
+                                expanded = expanded,
+                                alpha = currentSettings.miniHudAlpha,
+                                onToggleCollapse = {
+                                    mainScope.launch {
+                                        deviceLocalStateDataSource.updateHudPosition(
+                                            anchorEdge = localState.miniHudAnchorEdge,
+                                            posXRatio = localState.miniHudPosXRatio,
+                                            posYRatio = localState.miniHudPosYRatio,
+                                            collapsed = !localState.miniHudCollapsed,
+                                        )
+                                        applyClampedHudLayout(wm)
+                                    }
+                                },
+                                onTapBody = {
+                                    handleHudTap(serviceContext, wm, currentSettings)
+                                },
+                            )
+                        }
                     }
                 }
-            }
 
-            val safe = computeSafeRect(wm)
-            val initialLayout = OverlayGeometry.computeClampedHudPosition(safe, 420, 160, local)
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = initialLayout.x
-                y = initialLayout.y
-            }
+                val safe = computeSafeRect(wm)
+                val initialLayout = OverlayGeometry.computeClampedHudPosition(safe, 420, 160, local)
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = initialLayout.x
+                    y = initialLayout.y
+                }
 
-            attachDragHandler(view, params, wm)
-            runCatching {
-                wm.addView(view, params)
-                hudView = view
-                hudParams = params
-                hudOwner = owner
+                attachDragHandler(view, params, wm)
+                try {
+                    wm.addView(view, params)
+                    hudView = view
+                    hudParams = params
+                    hudOwner = owner
+                } catch (_: Exception) {
+                    // Leave hudView null so the next sync retries; do not
+                    // leak a RESUMED lifecycle owner for a view never added.
+                    owner.moveTo(Lifecycle.State.DESTROYED)
+                }
             }
         }
     }
 
     fun onScreenOff() {
         mainScope.launch {
-            bannerOwner?.moveTo(Lifecycle.State.CREATED)
-            hudOwner?.moveTo(Lifecycle.State.CREATED)
-            // Funnel screen-off strictly through OverlayLifecycleOwner -> MiniMapLifecycleBridge!
-            miniMapOwner?.moveTo(Lifecycle.State.CREATED)
+            overlayMutex.withLock {
+                bannerOwner?.moveTo(Lifecycle.State.CREATED)
+                hudOwner?.moveTo(Lifecycle.State.CREATED)
+                // Funnel screen-off strictly through OverlayLifecycleOwner -> MiniMapLifecycleBridge!
+                miniMapOwner?.moveTo(Lifecycle.State.CREATED)
+            }
         }
     }
 
     fun onScreenOn() {
         mainScope.launch {
-            bannerOwner?.moveTo(Lifecycle.State.RESUMED)
-            hudOwner?.moveTo(Lifecycle.State.RESUMED)
-            miniMapOwner?.moveTo(Lifecycle.State.RESUMED)
+            overlayMutex.withLock {
+                bannerOwner?.moveTo(Lifecycle.State.RESUMED)
+                hudOwner?.moveTo(Lifecycle.State.RESUMED)
+                miniMapOwner?.moveTo(Lifecycle.State.RESUMED)
+            }
         }
     }
 
     fun onConfigurationChanged(serviceContext: Context) {
         val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
-        mainScope.launch { applyClampedHudLayout(wm) }
+        mainScope.launch { overlayMutex.withLock { applyClampedHudLayout(wm) } }
     }
 
     fun onLowMemory() {
@@ -279,9 +330,12 @@ class OverlayController @Inject constructor(
     fun detachAll(serviceContext: Context) {
         val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
         mainScope.launch {
-            removeBanner(wm)
-            removeMiniMapOverlay(wm)
-            removeMiniHud(wm)
+            overlayMutex.withLock {
+                bannerToken++
+                removeBanner(wm)
+                removeMiniMapOverlay(wm)
+                removeMiniHud(wm)
+            }
         }
     }
 
@@ -382,13 +436,15 @@ class OverlayController @Inject constructor(
         ).apply {
             gravity = Gravity.CENTER
         }
-        runCatching {
+        try {
             wm.addView(container, params)
             miniMapContainer = container
             miniMapView = mapView
             miniMapBridge = bridge
             miniMapOwner = owner
             owner.moveTo(Lifecycle.State.RESUMED)
+        } catch (_: Exception) {
+            owner.moveTo(Lifecycle.State.DESTROYED)
         }
     }
 
@@ -467,6 +523,10 @@ class OverlayController @Inject constructor(
     }
 
     private fun removeMiniHud(wm: WindowManager) {
+        // The expanded mini-map/radar belongs to the HUD; disabling or
+        // detaching the HUD must not leave it orphaned on screen.
+        removeMiniMapOverlay(wm)
+        hudExpanded.value = false
         hudView?.let { runCatching { wm.removeView(it) } }
         hudView = null
         hudParams = null
@@ -547,6 +607,8 @@ private fun BannerCard(
 @Composable
 private fun MiniHudCard(
     nearest: NearbyStation?,
+    lastFix: io.github.myurar1a.moyorie.core.location.LocationFix?,
+    isNearestAccessed: Boolean,
     collapsed: Boolean,
     expanded: Boolean,
     alpha: Float,
@@ -578,10 +640,14 @@ private fun MiniHudCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (expanded) {
-                    val user = GeoPoint(nearest.station.lat, nearest.station.lng)
                     MiniRadarCanvas(
-                        center = user,
-                        pins = listOf(nearest.station.toMapPin(StationPinKind.ACCESSED, isNearest = true)),
+                        center = lastFix?.let { GeoPoint(it.lat, it.lng) },
+                        pins = listOf(
+                            nearest.station.toMapPin(
+                                if (isNearestAccessed) StationPinKind.ACCESSED else StationPinKind.UNACCESSED,
+                                isNearest = true,
+                            ),
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceVariant),

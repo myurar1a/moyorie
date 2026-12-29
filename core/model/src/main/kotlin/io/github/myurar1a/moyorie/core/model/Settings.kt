@@ -153,4 +153,11 @@ data class DeviceLocalState(
     val miniHudCollapsed: Boolean = false,
     val pendingVacuumDeletedTrackCount: Int = 0,
     val lastTrackVacuumAtMs: Long = 0L,
+    // Station DB update check cache: ETag of latest_info*.json paired with
+    // the version tag it was observed for. Only meaningful together; the
+    // ETag must be stored after that version was actually built/installed.
+    val stationDbMainEtag: String? = null,
+    val stationDbMainEtagVersionTag: String? = null,
+    val stationDbExtraEtag: String? = null,
+    val stationDbExtraEtagVersionTag: String? = null,
 )

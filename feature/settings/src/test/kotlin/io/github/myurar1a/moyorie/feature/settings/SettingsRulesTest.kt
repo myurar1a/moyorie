@@ -3,6 +3,7 @@ package io.github.myurar1a.moyorie.feature.settings
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -34,6 +35,28 @@ class SettingsRulesTest {
         )
         assertTrue(ready.archivedEnabled)
         assertTrue(ready.extraDisplayEnabled)
+    }
+
+    @Test
+    fun styleUrlValidationRequiresHttpsHost() {
+        assertNull(SettingsRules.validateStyleUrl("https://tiles.openfreemap.org/styles/liberty"))
+        assertTrue(SettingsRules.validateStyleUrl("http://tiles.example.com/style.json") != null)
+        assertTrue(SettingsRules.validateStyleUrl("https://") != null)
+        assertTrue(SettingsRules.validateStyleUrl("https://localhost/style") != null)
+        assertTrue(SettingsRules.validateStyleUrl("") != null)
+        assertTrue(SettingsRules.validateStyleUrl("https://exa mple.com/style") != null)
+    }
+
+    @Test
+    fun sliderClampsKeepRestoredValuesInRange() {
+        assertEquals(0f, SettingsRules.clampMinDistanceMeters(-5f))
+        assertEquals(100f, SettingsRules.clampMinDistanceMeters(500f))
+        assertEquals(365, SettingsRules.clampTrackRetentionDays(10_000))
+        assertEquals(1, SettingsRules.clampTrackRetentionDays(0))
+        assertEquals(0.5, SettingsRules.clampNearbyRadiusKm(0.0), 0.0)
+        assertEquals(50.0, SettingsRules.clampNearbyRadiusKm(500.0), 0.0)
+        assertEquals(2.0f, SettingsRules.clampTtsSpeechRate(9f))
+        assertEquals(15, SettingsRules.clampBannerDurationSec(99))
     }
 
     @Test

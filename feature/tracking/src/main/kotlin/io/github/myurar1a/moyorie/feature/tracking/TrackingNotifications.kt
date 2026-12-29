@@ -78,6 +78,7 @@ object TrackingNotifications {
         state: TrackingState,
         nearest: NearbyStation?,
         isAudioHardeningRestricted: Boolean,
+        errorMessage: String? = null,
     ): Notification {
         val title = when (state) {
             TrackingState.Running -> nearest?.let { "最寄り: ${it.station.name}" } ?: "測位中..."
@@ -85,7 +86,9 @@ object TrackingNotifications {
             TrackingState.Stopped -> "停止中"
         }
         val text = when (state) {
-            TrackingState.Running -> nearest?.let {
+            // A dead location stream must be visible on the ongoing
+            // notification, not only in UI state.
+            TrackingState.Running -> errorMessage ?: nearest?.let {
                 val dist = formatDistance(it.distanceMeters)
                 val suffix = if (isAudioHardeningRestricted) "（音声制限中）" else ""
                 "${it.station.primaryLineName} / $dist$suffix"
@@ -102,6 +105,7 @@ object TrackingNotifications {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
 
         if (state == TrackingState.Running) {
             builder.addAction(
@@ -144,7 +148,10 @@ object TrackingNotifications {
             .setContentText("${nearest.station.primaryLineName} / ${formatDistance(nearest.distanceMeters)}")
             .setAutoCancel(true)
             .setSilent(silent)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
             .build()
+        // Single ID on purpose: this is "the current nearest station", so a
+        // newer fix replaces the previous station notification.
         notifySafely(context, NOTIFICATION_ID_STATION, notification)
     }
 
@@ -161,8 +168,11 @@ object TrackingNotifications {
             .setContentText("${nearest.station.primaryLineName} / 約${formatDistance(nearest.distanceMeters)}（通知半径 ${effectiveRadiusMeters}m）")
             .setAutoCancel(true)
             .setSilent(silent)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
             .build()
-        notifySafely(context, NOTIFICATION_ID_TARGET, notification)
+        // Per-station tag: simultaneous alerts for different target stations
+        // must coexist instead of overwriting each other under one ID.
+        notifySafely(context, targetNotificationTag(nearest.station.stationId), NOTIFICATION_ID_TARGET, notification)
     }
 
     fun postSystemAlert(context: Context, title: String, message: String) {
@@ -174,6 +184,7 @@ object TrackingNotifications {
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setAutoCancel(true)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
             .build()
         notifySafely(context, NOTIFICATION_ID_SYSTEM, notification)
     }
@@ -182,10 +193,31 @@ object TrackingNotifications {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
+    fun targetNotificationTag(stationId: String): String = "target:$stationId"
+
     private fun notifySafely(context: Context, id: Int, notification: Notification) {
         runCatching {
             NotificationManagerCompat.from(context).notify(id, notification)
         }
+    }
+
+    private fun notifySafely(context: Context, tag: String, id: Int, notification: Notification) {
+        runCatching {
+            NotificationManagerCompat.from(context).notify(tag, id, notification)
+        }
+    }
+
+    /** Tap target for every notification: open the app. Null if no launcher intent exists. */
+    private fun appContentIntent(context: Context): PendingIntent? {
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: return null
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(
+            context,
+            200,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun servicePendingIntent(context: Context, action: String, requestCode: Int): PendingIntent {

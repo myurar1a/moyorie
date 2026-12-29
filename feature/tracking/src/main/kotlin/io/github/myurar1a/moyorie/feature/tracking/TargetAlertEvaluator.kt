@@ -68,7 +68,7 @@ class StationNotificationCooldownTracker {
     fun shouldNotify(stationId: String, nowMs: Long, cooldownMinutes: Int): Boolean {
         if (cooldownMinutes <= 0) return true
         val prev = lastNotifiedAtMs[stationId] ?: return true
-        return nowMs - prev >= cooldownMinutes * 60_000L
+        return nowMs - prev >= cooldownMinutes.toLong() * 60_000L
     }
 
     fun recordNotified(stationId: String, nowMs: Long) {

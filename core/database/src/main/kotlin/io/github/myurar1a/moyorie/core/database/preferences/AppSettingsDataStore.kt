@@ -45,15 +45,23 @@ class AppSettingsDataStore(
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
-            val current = decodeAndMigrate(prefs[KEY_SETTINGS_JSON])
+            val raw = prefs[KEY_SETTINGS_JSON]
+            // Refuse to replace settings we cannot decode (corruption or a
+            // downgrade with unknown enum values) with defaults-based values;
+            // that would permanently destroy the stored settings.
+            val current = decodeOrNull(raw)
+                ?: throw IllegalStateException("Stored app settings cannot be decoded; refusing to overwrite them")
             prefs[KEY_SETTINGS_JSON] = json.encodeToString(AppSettings.serializer(), transform(current))
         }
     }
 
-    private fun decodeAndMigrate(raw: String?): AppSettings {
+    private fun decodeAndMigrate(raw: String?): AppSettings =
+        decodeOrNull(raw) ?: AppSettings()
+
+    private fun decodeOrNull(raw: String?): AppSettings? {
         if (raw.isNullOrBlank()) return AppSettings()
         val decoded = runCatching { json.decodeFromString(AppSettings.serializer(), raw) }
-            .getOrDefault(AppSettings())
+            .getOrNull() ?: return null
         // Migrate legacy bright positron dark URL to genuine OpenFreeMap dark style.
         return if (decoded.darkStyleUrl == AppSettings.LEGACY_BUGGY_DARK_STYLE_URL) {
             decoded.copy(darkStyleUrl = AppSettings.DEFAULT_DARK_STYLE_URL)

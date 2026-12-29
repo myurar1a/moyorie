@@ -16,7 +16,7 @@ object MapGeoJsonBuilder {
 
     fun resolveLineColor(colorHex: String?, isDarkTheme: Boolean, isExtra: Boolean): String {
         if (isExtra) return if (isDarkTheme) "#78909C" else "#90A4AE"
-        if (!colorHex.isNullOrBlank()) return colorHex
+        if (colorHex != null && HEX_COLOR_REGEX.matches(colorHex)) return colorHex
         return if (isDarkTheme) MapOverlayPayload.FALLBACK_LINE_DARK else MapOverlayPayload.FALLBACK_LINE_LIGHT
     }
 
@@ -31,7 +31,7 @@ object MapGeoJsonBuilder {
             append("""{"type":"FeatureCollection","features":[""")
             var first = true
             for (seg in filtered) {
-                val points = PolylineCodec.decode(seg.encodedCoords)
+                val points = PolylineCodec.decode(seg.encodedCoords).filter { it.isValid() }
                 if (points.size < 2) continue
                 if (!first) append(',')
                 first = false
@@ -60,7 +60,7 @@ object MapGeoJsonBuilder {
             append("""{"type":"FeatureCollection","features":[""")
             var first = true
             for (cell in cells) {
-                if (cell.polygon.size < 3) continue
+                if (cell.polygon.size < 3 || cell.polygon.any { !it.isValid() }) continue
                 if (!first) append(',')
                 first = false
                 val role = when {
@@ -83,10 +83,11 @@ object MapGeoJsonBuilder {
     }
 
     fun buildTrackGeoJson(trackPoints: List<GeoPoint>): String {
-        if (trackPoints.size < 2) return EMPTY_COLLECTION
+        val validPoints = trackPoints.filter { it.isValid() }
+        if (validPoints.size < 2) return EMPTY_COLLECTION
         return buildString {
             append("""{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[""")
-            appendCoords(trackPoints)
+            appendCoords(validPoints)
             append("]}}]}")
         }
     }
@@ -103,7 +104,7 @@ object MapGeoJsonBuilder {
         intervalMeters: Int,
         count: Int,
     ): String {
-        if (center == null) return EMPTY_COLLECTION
+        if (center == null || !center.isValid()) return EMPTY_COLLECTION
         val radii = buildDistanceCircleRadii(intervalMeters, count)
         return buildString {
             append("""{"type":"FeatureCollection","features":[""")
@@ -119,7 +120,7 @@ object MapGeoJsonBuilder {
     }
 
     fun buildUserLocationAccuracyGeoJson(user: UserLocationMarker?): String {
-        if (user == null || user.accuracyMeters <= 0f || !user.accuracyMeters.isFinite()) {
+        if (user == null || !user.point.isValid() || user.accuracyMeters <= 0f || !user.accuracyMeters.isFinite()) {
             return EMPTY_COLLECTION
         }
         val ring = circleRing(user.point, user.accuracyMeters.toDouble(), steps = 36)
@@ -131,15 +132,16 @@ object MapGeoJsonBuilder {
     }
 
     fun buildUserLocationDotGeoJson(user: UserLocationMarker?): String {
-        if (user == null) return EMPTY_COLLECTION
+        if (user == null || !user.point.isValid()) return EMPTY_COLLECTION
         return """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[${user.point.lng},${user.point.lat}]}}]}"""
     }
 
     fun buildPinsGeoJson(pins: List<MapStationPin>, isDarkTheme: Boolean): String {
-        if (pins.isEmpty()) return EMPTY_COLLECTION
+        val validPins = pins.filter { GeoPoint(it.lat, it.lng).isValid() }
+        if (validPins.isEmpty()) return EMPTY_COLLECTION
         return buildString {
             append("""{"type":"FeatureCollection","features":[""")
-            pins.forEachIndexed { idx, pin ->
+            validPins.forEachIndexed { idx, pin ->
                 if (idx > 0) append(',')
                 val color = pinColor(pin.kind, pin.isNearest, pin.isSelected, isDarkTheme)
                 val stroke = if (pin.kind == StationPinKind.EXTRA_CLOSED) "#607D8B" else "#FFFFFF"
@@ -214,6 +216,28 @@ object MapGeoJsonBuilder {
         }
     }
 
-    private fun esc(raw: String): String =
-        raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    private fun GeoPoint.isValid(): Boolean =
+        lat.isFinite() && lng.isFinite() && lat in -90.0..90.0 && lng in -180.0..180.0
+
+    private fun esc(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch < ' ') {
+                    append("\\u")
+                    append(ch.code.toString(16).padStart(4, '0'))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+    }
+
+    private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 }

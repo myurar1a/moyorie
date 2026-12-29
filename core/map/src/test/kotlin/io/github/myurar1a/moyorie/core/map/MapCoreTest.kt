@@ -6,6 +6,7 @@ import io.github.myurar1a.moyorie.core.model.VoronoiSeed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -97,6 +98,65 @@ class MapCoreTest {
 
         // Tapping empty map far from any pin returns null
         assertNull(MapGeoJsonBuilder.resolveTappedCluster(36.0, 140.0, listOf(cell), pins))
+    }
+
+    @Test
+    fun geoJsonEscapesControlCharactersAndDropsInvalidCoordinatesAndColors() {
+        assertEquals("#546E7A", MapGeoJsonBuilder.resolveLineColor("red;evil", isDarkTheme = false, isExtra = false))
+        val pins = listOf(
+            MapStationPin("1\n2", "駅", "線", 35.0, 139.0, StationPinKind.ACCESSED),
+            MapStationPin("nan", "駅", "線", Double.NaN, 139.0, StationPinKind.ACCESSED),
+        )
+        val json = MapGeoJsonBuilder.buildPinsGeoJson(pins, isDarkTheme = false)
+        assertTrue(json.contains("1\\n2"))
+        assertTrue(!json.contains("NaN"))
+        assertEquals(
+            MapGeoJsonBuilder.EMPTY_COLLECTION,
+            MapGeoJsonBuilder.buildUserLocationDotGeoJson(
+                UserLocationMarker(GeoPoint(Double.POSITIVE_INFINITY, 139.0), 10f),
+            ),
+        )
+        assertEquals(
+            MapGeoJsonBuilder.EMPTY_COLLECTION,
+            MapGeoJsonBuilder.buildTrackGeoJson(listOf(GeoPoint(35.0, 139.0), GeoPoint(Double.NaN, 139.0))),
+        )
+    }
+
+    @Test
+    fun cameraCommandAppliedOnceAndFollowTargetEpsilon() {
+        val command = MapCameraCommand(sequence = 7L, lat = 35.0, lng = 139.0, zoom = 13.0, bearing = 0.0)
+        assertTrue(MapCameraLogic.shouldApplyCommand(null, command))
+        assertTrue(MapCameraLogic.shouldApplyCommand(6L, command))
+        assertFalse(MapCameraLogic.shouldApplyCommand(7L, command))
+        assertFalse(MapCameraLogic.shouldApplyCommand(7L, null))
+
+        val target = MapCameraState(lat = 35.0, lng = 139.0, zoom = 12.0, bearing = 359.8)
+        // Same position, bearing wraps around north: no restart.
+        assertFalse(MapCameraLogic.cameraDiffers(35.0, 139.0, 12.0, 0.1, target))
+        assertTrue(MapCameraLogic.cameraDiffers(35.001, 139.0, 12.0, 0.1, target))
+        assertTrue(MapCameraLogic.cameraDiffers(35.0, 139.0, 13.0, 0.1, target))
+    }
+
+    @Test
+    fun estimatedVisibleBoundsGrowWhenZoomingOutAndBoundsJitterIgnored() {
+        val camera = MapCameraState(lat = 35.6812, lng = 139.7671, zoom = 12.0)
+        val bounds = MapCameraLogic.estimateVisibleBounds(camera)
+        // 400x800dp at zoom 12 (512dp tiles): ~0.069 deg lng, ~0.11 deg lat.
+        assertTrue(bounds.maxLng - bounds.minLng in 0.06..0.08)
+        assertTrue(bounds.maxLat - bounds.minLat in 0.10..0.13)
+        val zoomedOut = MapCameraLogic.estimateVisibleBounds(camera.copy(zoom = 11.0))
+        assertTrue(zoomedOut.maxLat - zoomedOut.minLat > (bounds.maxLat - bounds.minLat) * 1.9)
+
+        assertFalse(MapCameraLogic.boundsChanged(bounds, bounds))
+        assertTrue(MapCameraLogic.boundsChanged(null, bounds))
+        assertTrue(
+            MapCameraLogic.boundsChanged(
+                bounds,
+                bounds.copy(minLat = bounds.minLat - 0.05, maxLat = bounds.maxLat - 0.05),
+            ),
+        )
+        assertFalse(MapCameraLogic.isUsableBounds(bounds.copy(maxLat = bounds.minLat)))
+        assertFalse(MapCameraLogic.isUsableBounds(null))
     }
 
     @Test

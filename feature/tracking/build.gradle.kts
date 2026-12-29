@@ -40,7 +40,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.maplibre.android.sdk)
+    implementation(libs.maplibre.android.sdk) {
+        // foss variants must never contain Google Play services, even transitively.
+        exclude(group = "com.google.android.gms")
+    }
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 

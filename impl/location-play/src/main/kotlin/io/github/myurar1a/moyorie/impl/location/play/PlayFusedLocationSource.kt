@@ -24,6 +24,7 @@ import io.github.myurar1a.moyorie.core.location.LocationAvailability
 import io.github.myurar1a.moyorie.core.location.LocationFix
 import io.github.myurar1a.moyorie.core.location.LocationSource
 import io.github.myurar1a.moyorie.core.location.LocationStreamConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -62,7 +63,7 @@ class PlayFusedLocationSource @Inject constructor(
     override suspend fun getLastKnownLocation(): LocationFix? {
         if (!isGmsAvailable()) return aospFallback.getLastKnownLocation()
         if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) return null
-        return runCatching {
+        val fusedFix = try {
             suspendCancellableCoroutine<LocationFix?> { cont ->
                 fusedClient.lastLocation
                     .addOnSuccessListener { loc ->
@@ -72,7 +73,12 @@ class PlayFusedLocationSource @Inject constructor(
                         if (cont.isActive) cont.resume(null)
                     }
             }
-        }.getOrNull() ?: aospFallback.getLastKnownLocation()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return fusedFix ?: aospFallback.getLastKnownLocation()
     }
 
     @SuppressLint("MissingPermission")
@@ -80,7 +86,7 @@ class PlayFusedLocationSource @Inject constructor(
         if (!isGmsAvailable()) return aospFallback.observeLocations(config)
         return callbackFlow {
             if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-                close()
+                close(SecurityException("ACCESS_FINE_LOCATIONが許可されていません"))
                 return@callbackFlow
             }
             val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, config.minIntervalMs)
@@ -95,10 +101,16 @@ class PlayFusedLocationSource @Inject constructor(
             }
 
             try {
+                // Terminate WITH the cause: the collector surfaces it and
+                // re-subscribes (re-checking GMS availability, so a GMS
+                // shutdown falls back to AOSP on the next attempt) instead of
+                // silently staying "Running" with no fixes.
+                // onLocationAvailability(false) is deliberately NOT treated
+                // as terminal: it is transient indoors / in tunnels.
                 fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
-                    .addOnFailureListener { close() }
-            } catch (_: SecurityException) {
-                close()
+                    .addOnFailureListener { error -> close(error) }
+            } catch (e: SecurityException) {
+                close(e)
                 return@callbackFlow
             }
 

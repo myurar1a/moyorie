@@ -1,7 +1,10 @@
 package io.github.myurar1a.moyorie.core.network
 
 import android.content.Context
+import io.github.myurar1a.moyorie.core.database.preferences.DeviceLocalStateDataSource
 import io.github.myurar1a.moyorie.core.database.station.StationDatabaseHolder
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,37 +25,81 @@ sealed interface LatestCheckResult {
 
 /**
  * Low-cost, CDN-backed ETL client targeting `raw.githubusercontent.com/Seo-4d696b75/station_database`.
+ *
+ * Concurrency / caching:
+ * - [downloadAndBuildStagingDb] calls are serialized by an internal mutex, so
+ *   concurrent update requests cannot rebuild the same staging file at once.
+ * - The last built dataset is cached in memory keyed by (versionTag,
+ *   includeExtra); rebuilding the same version rewrites the staging DB from
+ *   cache without re-downloading the ZIPs.
+ * - `latest_info` ETags are only *committed* (sent as `If-None-Match` on
+ *   later checks and persisted via [DeviceLocalStateDataSource]) after the
+ *   corresponding version was successfully built. Committing at check time
+ *   would make a failed download look like "not modified" on the next check.
  */
 class StationDbEtlClient(
     private val okHttpClient: OkHttpClient,
     private val userAgent: String,
     private val baseRawUrl: String = DEFAULT_BASE_RAW_URL,
+    private val deviceLocalState: DeviceLocalStateDataSource? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val etlMutex = Mutex()
+
+    private data class CachedLatest(val etag: String?, val dto: LatestInfoDto) {
+        val versionTag: String get() = "v${dto.version}"
+    }
+
+    @Volatile private var committedMain: CachedLatest? = null
+    @Volatile private var committedExtra: CachedLatest? = null
+    @Volatile private var pendingMain: CachedLatest? = null
+    @Volatile private var pendingExtra: CachedLatest? = null
+
+    private data class DatasetKey(val versionTag: String, val includeExtra: Boolean)
+
+    @Volatile private var cachedDataset: Pair<DatasetKey, BuiltMasterDataset>? = null
 
     fun checkLatest(
         includeExtra: Boolean,
         knownMainEtag: String? = null,
         knownExtraEtag: String? = null,
     ): LatestCheckResult {
-        val mainInfo = fetchLatestInfo("main/latest_info.json", knownMainEtag)
+        val mainEtagToSend = knownMainEtag ?: committedMain?.etag
+        val extraEtagToSend = knownExtraEtag ?: committedExtra?.etag
+        val mainInfo = fetchLatestInfo("main/latest_info.json", mainEtagToSend)
         val extraInfo = if (includeExtra) {
-            fetchLatestInfo("main/latest_info.extra.json", knownExtraEtag)
+            fetchLatestInfo("main/latest_info.extra.json", extraEtagToSend)
         } else {
             null
         }
         if (mainInfo == null && (!includeExtra || extraInfo == null)) {
             return LatestCheckResult.NotModified
         }
-        val resolvedMain = mainInfo ?: fetchLatestInfo("main/latest_info.json", null)
+        // A 304 for one side means "unchanged since the committed ETag"; reuse
+        // the committed DTO instead of refetching it unconditionally. Only an
+        // explicitly supplied ETag with no cached DTO needs the refetch.
+        val resolvedMain = mainInfo
+            ?: committedMain?.let { LatestInfoResponse(it.dto, it.etag) }
+            ?: fetchLatestInfo("main/latest_info.json", null)
             ?: throw IOException("Failed to fetch latest_info.json")
+        val resolvedExtra = if (!includeExtra) {
+            null
+        } else {
+            extraInfo ?: committedExtra?.let { LatestInfoResponse(it.dto, it.etag) }
+        }
+        if (mainInfo != null) {
+            pendingMain = CachedLatest(mainInfo.etag, mainInfo.dto)
+        }
+        if (extraInfo != null) {
+            pendingExtra = CachedLatest(extraInfo.etag, extraInfo.dto)
+        }
         return LatestCheckResult.Available(
             mainVersionTag = "v${resolvedMain.dto.version}",
             mainSizeBytes = resolvedMain.dto.size,
             mainEtag = resolvedMain.etag,
-            extraVersionTag = extraInfo?.let { "v${it.dto.version}" },
-            extraSizeBytes = extraInfo?.dto?.size,
-            extraEtag = extraInfo?.etag,
+            extraVersionTag = resolvedExtra?.let { "v${it.dto.version}" },
+            extraSizeBytes = resolvedExtra?.dto?.size,
+            extraEtag = resolvedExtra?.etag,
         )
     }
 
@@ -74,7 +121,14 @@ class StationDbEtlClient(
         versionTag: String,
         includeExtra: Boolean,
         updatedAtMs: Long,
-    ): BuiltMasterDataset {
+    ): BuiltMasterDataset = etlMutex.withLock {
+        primeCommittedEtagesFromStore()
+        val key = DatasetKey(versionTag, includeExtra)
+        cachedDataset?.takeIf { it.first == key }?.let { (_, built) ->
+            writeDatasetToStagingDb(context, stagingFile, built)
+            commitPendingEtages(versionTag, includeExtra)
+            return@withLock built
+        }
         val mainPayload = downloadZip("$baseRawUrl/$versionTag/out/main/json.zip")
         val extraPayload = if (includeExtra) {
             downloadZip("$baseRawUrl/$versionTag/out/extra/json.zip")
@@ -91,7 +145,55 @@ class StationDbEtlClient(
             updatedAtMs = updatedAtMs,
         )
         writeDatasetToStagingDb(context, stagingFile, built)
-        return built
+        cachedDataset = key to built
+        commitPendingEtages(versionTag, includeExtra)
+        built
+    }
+
+    private suspend fun primeCommittedEtagesFromStore() {
+        val store = deviceLocalState ?: return
+        if (committedMain != null && committedExtra != null) return
+        runCatching {
+            val state = store.get()
+            // The persisted ETag is only trusted together with its version
+            // tag; synthesize the DTO from the tag (size is informational).
+            if (committedMain == null) {
+                val version = state.stationDbMainEtagVersionTag
+                    ?.removePrefix("v")?.toIntOrNull()
+                if (version != null && !state.stationDbMainEtag.isNullOrBlank()) {
+                    committedMain = CachedLatest(
+                        state.stationDbMainEtag,
+                        LatestInfoDto(version = version, size = 0L),
+                    )
+                }
+            }
+            if (committedExtra == null) {
+                val version = state.stationDbExtraEtagVersionTag
+                    ?.removePrefix("v")?.toIntOrNull()
+                if (version != null && !state.stationDbExtraEtag.isNullOrBlank()) {
+                    committedExtra = CachedLatest(
+                        state.stationDbExtraEtag,
+                        LatestInfoDto(version = version, size = 0L),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun commitPendingEtages(versionTag: String, includeExtra: Boolean) {
+        pendingMain?.takeIf { it.versionTag == versionTag }?.let { committedMain = it }
+        if (includeExtra) {
+            pendingExtra?.takeIf { it.versionTag == versionTag }?.let { committedExtra = it }
+        }
+        val store = deviceLocalState ?: return
+        runCatching {
+            store.updateStationDbEtages(
+                mainEtag = committedMain?.etag,
+                mainVersionTag = committedMain?.versionTag,
+                extraEtag = committedExtra?.etag,
+                extraVersionTag = committedExtra?.versionTag,
+            )
+        }
     }
 
     private fun downloadZip(url: String): ParsedDatasetPayload {

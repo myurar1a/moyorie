@@ -2,6 +2,8 @@ package io.github.myurar1a.moyorie.core.database
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.github.myurar1a.moyorie.core.database.backup.BackupManager
@@ -29,6 +31,7 @@ import io.github.myurar1a.moyorie.core.model.HudAnchorEdge
 import io.github.myurar1a.moyorie.core.model.Station
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.TestScope
@@ -42,6 +45,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -129,7 +133,7 @@ class DatabaseLayerTest {
             cursor.use {
                 assertTrue(it.moveToFirst())
                 val dbHash = it.getString(0)
-                val schemaFile = File("schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/1.json")
+                val schemaFile = File("schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/2.json")
                 if (schemaFile.isFile) {
                     val schemaJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject
                     val expectedHash = schemaJson["database"]!!.jsonObject["identityHash"]!!.jsonPrimitive.content
@@ -265,7 +269,7 @@ class DatabaseLayerTest {
                 listOf(TrackPointEntity(sessionId = "s1", recordedAt = 1000L, lat = 35.0, lng = 139.0, accuracyMeters = 10f, speedMps = null, nearestStationId = "1")),
             )
 
-            val backup = BackupManager(userDb.userDao(), settingsDs)
+            val backup = BackupManager(userDb, settingsDs)
             val exported = backup.exportJson("v20261225", 10_000L)
             assertTrue(exported.contains("\"station_id\": \"1\""))
             assertFalse(exported.contains("削除済駅"))
@@ -465,5 +469,340 @@ class DatabaseLayerTest {
         assertEquals(AppSettings.DEFAULT_DARK_STYLE_URL, afterUpdate.darkStyleUrl)
         assertFalse(afterUpdate.autoFillEnabled)
         assertFalse(afterUpdate.showVoronoi)
+    }
+
+    @Test
+    fun deleteOldestTrackPointsWithNonPositiveLimitDeletesNothing() = runTest {
+        val userDb = Room.inMemoryDatabaseBuilder(context, UserDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val dao = userDb.userDao()
+            dao.insertTrackPoints((1..3).map {
+                TrackPointEntity(sessionId = "s", recordedAt = it.toLong(), lat = 35.0, lng = 139.0,
+                    accuracyMeters = 10f, speedMps = null, nearestStationId = null)
+            })
+            assertEquals(0, dao.deleteOldestTrackPoints(-1))
+            assertEquals(0, dao.deleteOldestTrackPoints(0))
+            assertEquals(3, dao.countTrackPoints())
+        } finally { userDb.close() }
+    }
+
+    @Test
+    fun backupRestoreRejectsFutureSchemaAndPreservesFidelity() = runTest {
+        val prefsDir = tempFolder.newFolder("backup_fidelity_prefs")
+        val settingsDs = AppSettingsDataStore(
+            PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                File(prefsDir, AppSettingsDataStore.FILE_NAME)
+            },
+        )
+        val userDb = Room.inMemoryDatabaseBuilder(context, UserDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val dao = userDb.userDao()
+            dao.upsertAccess("1", 5000L, AccessSource.MANUAL, "函館", "線", 41.77, 140.72, 5000L)
+            dao.upsertTarget("2", false, 300, "memo", "駅B", 35.0, 139.0, 4000L)
+            val backup = BackupManager(userDb, settingsDs)
+            val exported = backup.exportJson("v1", 10_000L)
+
+            // Future schema must be rejected without touching existing data.
+            val future = exported.replace("\"backup_schema_version\": 1", "\"backup_schema_version\": 99")
+            assertThrows(IllegalArgumentException::class.java) {
+                kotlinx.coroutines.test.runTest { backup.restoreJson(future, BackupRestoreMode.OVERWRITE, 11_000L) }
+            }
+            assertNotNull(dao.getActiveAccess("1"))
+
+            // Soft-delete the target, then MERGE: alert=false and createdAt survive.
+            dao.softDeleteTarget("2", 12_000L)
+            backup.restoreJson(exported, BackupRestoreMode.MERGE, 13_000L)
+            val target = dao.getActiveTarget("2")!!
+            assertEquals(0, target.alertEnabled)
+            assertEquals(4000L, target.createdAt)
+
+            // OVERWRITE preserves the original access_source (MANUAL, not JSON_RESTORE).
+            backup.restoreJson(exported, BackupRestoreMode.OVERWRITE, 14_000L)
+            assertEquals(AccessSource.MANUAL.code, dao.getActiveAccess("1")!!.accessSource)
+        } finally { userDb.close() }
+    }
+
+    @Test
+    fun settingsUpdateRefusesToOverwriteUndecodableStoredSettings() = runTest {
+        val prefsDir = tempFolder.newFolder("settings_corrupt_prefs")
+        val rawStore = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            File(prefsDir, AppSettingsDataStore.FILE_NAME)
+        }
+        val key = stringPreferencesKey("app_settings_json")
+        val undecodable = "{\"themeMode\":\"FUTURE_MODE\",\"nearbyStationCount\":20}"
+        rawStore.edit { it[key] = undecodable }
+        val settingsDs = AppSettingsDataStore(rawStore)
+        var threw = false
+        try {
+            settingsDs.update { it.copy(nearbyStationCount = 5) }
+        } catch (_: IllegalStateException) {
+            threw = true
+        }
+        assertTrue(threw)
+        // Stored value is untouched.
+        val stored = rawStore.data.first()[key]
+        assertEquals(undecodable, stored)
+    }
+
+    @Test
+    fun csvImporterReviewsDuplicateSourceCodeAndParsesMidFieldQuote() = runTest {
+        val importer = CsvStationImporter()
+        fun st(id: String, code: String) = StationEntity(
+            id, code, null, "駅$id", "えき", "駅$id えき", 35.0, 139.0, 13, 1, 0, "1", "線", 1,
+        ).toDomain()
+        val stations = listOf(st("1", "100"), st("2", "100"))
+        val csv = "code,name\n100,a\"b\n".toByteArray(Charsets.UTF_8)
+        val plan = importer.planImport(
+            csv,
+            CsvColumnMapping(sourceCodeCol = 0, stationNameCol = 1),
+            stations,
+            defaultTimestampMs = 0L,
+        )
+        assertEquals(0, plan.resolved.size)
+        assertEquals(1, plan.needsReview.size)
+        assertEquals(setOf("1", "2"), plan.needsReview[0].candidates.map { it.stationId }.toSet())
+        // Mid-field quote stays literal and does not shift columns.
+        assertEquals(listOf("100", "a\"b"), plan.needsReview[0].rawRow)
+    }
+
+    private suspend fun buildStagingDb(file: File, versionTag: String) {
+        val staging = StationDatabaseHolder.openStagingBuilder(context, file)
+        try {
+            staging.stationDao().replaceAll(
+                metadata = DbMetadataEntity(1, versionTag, null, "repo", "CC BY-SA 4.0", 1, 0, 1, 1L),
+                lines = listOf(
+                    LineEntity(
+                        "1", "11101", "JR函館本線", "はこだてほんせん", null, null, 1, 1, 0,
+                        nameFormal = "函館本線",
+                    ),
+                ),
+                stations = listOf(
+                    StationEntity("1", "1110101", null, "函館", "はこだて", "函館 はこだて", 41.77, 140.72, 1, 1, 0, "1", "JR函館本線", 1),
+                ),
+                stationLines = listOf(StationLineEntity("1", "1", 0, 0)),
+                polylines = emptyList(),
+            )
+        } finally {
+            staging.close()
+        }
+    }
+
+    @Test
+    fun holderRecoversFromCorruptOrEmptyDbUsingBackup() = runTest {
+        val dbDir = tempFolder.newFolder("recover_dbs")
+        val stationFile = File(dbDir, "station.db")
+        val backupFile = File(dbDir, "station.db.bak")
+        val quarantineFile = File(dbDir, "station.db.corrupt")
+
+        buildStagingDb(File(dbDir, "staging.db"), "v1")
+        val holder = StationDatabaseHolder(context, dbFile = stationFile)
+        holder.swapFromStaging(File(dbDir, "staging.db"))
+        holder.close()
+
+        // Simulate a crashed swap: valid backup exists, live file is garbage.
+        stationFile.copyTo(backupFile, overwrite = true)
+        stationFile.writeBytes(ByteArray(4096) { 0x55 })
+        val recovered = StationDatabaseHolder(
+            context, dbFile = stationFile, seedAssetPath = "db/station_seed.db",
+        )
+        try {
+            assertEquals("v1", recovered.withReadLockSuspend { it.getMetadata()?.versionTag })
+            assertTrue(quarantineFile.isFile)
+            assertFalse(backupFile.exists())
+            // Nested reads must not deadlock.
+            val nested = recovered.withReadLockSuspend { outer ->
+                recovered.withReadLockSuspend { inner ->
+                    outer.countStations() + inner.countLines()
+                }
+            }
+            assertEquals(2, nested)
+        } finally {
+            recovered.close()
+        }
+
+        // Empty (0-byte) live file with a valid backup also recovers.
+        stationFile.copyTo(backupFile, overwrite = true)
+        stationFile.writeBytes(ByteArray(0))
+        val recoveredEmpty = StationDatabaseHolder(
+            context, dbFile = stationFile, seedAssetPath = "db/station_seed.db",
+        )
+        try {
+            assertEquals("v1", recoveredEmpty.withReadLockSuspend { it.getMetadata()?.versionTag })
+        } finally {
+            recoveredEmpty.close()
+        }
+    }
+
+    @Test
+    fun holderSwapFailureKeepsPreviousDbUsableAndConcurrentSameStagingSwapIsSafe() = runTest {
+        val dbDir = tempFolder.newFolder("swap_fail_dbs")
+        val stationFile = File(dbDir, "station.db")
+        val holder = StationDatabaseHolder(context, dbFile = stationFile)
+        try {
+            buildStagingDb(File(dbDir, "staging_v1.db"), "v1")
+            holder.swapFromStaging(File(dbDir, "staging_v1.db"))
+            assertEquals(1L, holder.stationDataVersion.value)
+
+            // Corrupt staging: rejected before touching the live DB.
+            val corruptStaging = File(dbDir, "staging_corrupt.db")
+            corruptStaging.writeBytes(ByteArray(4096) { 0x2A })
+            var threw = false
+            try {
+                holder.swapFromStaging(corruptStaging)
+            } catch (_: Throwable) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertEquals(1L, holder.stationDataVersion.value)
+            assertEquals("v1", holder.withReadLockSuspend { it.getMetadata()?.versionTag })
+
+            // Two concurrent swaps of the same staging file: exactly one wins,
+            // the other fails cleanly, and the holder stays usable.
+            buildStagingDb(File(dbDir, "staging_v2.db"), "v2")
+            val stagingV2 = File(dbDir, "staging_v2.db")
+            val results = listOf(
+                async(Dispatchers.IO) { runCatching { holder.swapFromStaging(stagingV2) } },
+                async(Dispatchers.IO) { runCatching { holder.swapFromStaging(stagingV2) } },
+            ).awaitAll()
+            assertEquals(1, results.count { it.isSuccess })
+            assertEquals(1, results.count { it.isFailure })
+            assertEquals(2L, holder.stationDataVersion.value)
+            assertEquals("v2", holder.withReadLockSuspend { it.getMetadata()?.versionTag })
+            assertEquals("ok", holder.quickCheck())
+            // name_formal round-trips through the v2 schema.
+            assertEquals(
+                "函館本線",
+                holder.withReadLockSuspend { it.getAllLines().first().nameFormal },
+            )
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun stationDatabaseMigratesV1ToV2PreservingData() = runTest {
+        val dbDir = tempFolder.newFolder("migration_dbs")
+        val stationFile = File(dbDir, "station.db")
+        // Build a v1 database from the exported v1 schema SQL.
+        val schemaFile = File(
+            "schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/1.json",
+        )
+        assertTrue("v1 schema must exist for migration test", schemaFile.isFile)
+        val schemaJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject
+        val databaseJson = schemaJson["database"]!!.jsonObject
+        val identityHash = databaseJson["identityHash"]!!.jsonPrimitive.content
+        val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(stationFile, null)
+        try {
+            val entities = databaseJson["entities"]!!.let {
+                (it as kotlinx.serialization.json.JsonArray)
+            }
+            for (entity in entities) {
+                val obj = entity.jsonObject
+                val table = obj["tableName"]!!.jsonPrimitive.content
+                val createSql = obj["createSql"]!!.jsonPrimitive.content
+                    .replace("\${TABLE_NAME}", table)
+                sqlite.execSQL(createSql)
+                val indices = obj["indices"] as? kotlinx.serialization.json.JsonArray
+                indices?.forEach { index ->
+                    sqlite.execSQL(
+                        index.jsonObject["createSql"]!!.jsonPrimitive.content
+                            .replace("\${TABLE_NAME}", table),
+                    )
+                }
+            }
+            sqlite.execSQL(
+                "CREATE TABLE IF NOT EXISTS room_master_table " +
+                    "(id INTEGER PRIMARY KEY, identity_hash TEXT)",
+            )
+            sqlite.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES (42, ?)",
+                arrayOf(identityHash),
+            )
+            sqlite.execSQL(
+                "INSERT INTO db_metadata VALUES (1, 'v1', NULL, 'repo', 'CC BY-SA 4.0', 1, 0, 1, 1)",
+            )
+            sqlite.execSQL(
+                "INSERT INTO lines VALUES ('1', '11101', 'JR函館本線', 'はこだてほんせん', NULL, NULL, 1, 1, 0)",
+            )
+            sqlite.execSQL(
+                "INSERT INTO stations VALUES ('1', '1110101', NULL, '函館', 'はこだて', " +
+                    "'函館 はこだて', 41.77, 140.72, 1, 1, 0, '1', 'JR函館本線', 1)",
+            )
+            sqlite.version = 1
+        } finally {
+            sqlite.close()
+        }
+
+        val holder = StationDatabaseHolder(context, dbFile = stationFile)
+        try {
+            val lines = holder.withReadLockSuspend { it.getAllLines() }
+            assertEquals(1, lines.size)
+            assertEquals("JR函館本線", lines.first().name)
+            assertNull(lines.first().nameFormal)
+            assertEquals("v1", holder.withReadLockSuspend { it.getMetadata()?.versionTag })
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun vacuumPendingCountIsConsumedBySubtractionNotReset() = runTest {
+        val prefsDir = tempFolder.newFolder("vacuum_consume_prefs")
+        val localDs = DeviceLocalStateDataSource(
+            PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                File(prefsDir, DeviceLocalStateDataSource.FILE_NAME)
+            },
+        )
+        localDs.addPendingVacuumDeletedCount(10_000)
+        // 500 more deletions are recorded while VACUUM runs.
+        localDs.addPendingVacuumDeletedCount(500)
+        val remaining = localDs.markVacuumCompleted(nowMs = 123L, consumedCount = 10_000)
+        assertEquals(500, remaining)
+        assertEquals(500, localDs.get().pendingVacuumDeletedTrackCount)
+        assertEquals(123L, localDs.get().lastTrackVacuumAtMs)
+
+        // ETag storage round-trip (device-local, not backed up).
+        localDs.updateStationDbEtages("etag-main", "v20261225", "etag-extra", "v20261225")
+        val state = localDs.get()
+        assertEquals("etag-main", state.stationDbMainEtag)
+        assertEquals("v20261225", state.stationDbMainEtagVersionTag)
+        assertEquals("etag-extra", state.stationDbExtraEtag)
+    }
+
+    @Test
+    fun trackPruneWithHugeSizeLimitDoesNotOverflowAndDeleteAll() = runTest {
+        val prefsDir = tempFolder.newFolder("track_huge_prefs")
+        val localDs = DeviceLocalStateDataSource(
+            PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                File(prefsDir, DeviceLocalStateDataSource.FILE_NAME)
+            },
+        )
+        val userDb = UserDatabase.create(
+            context, tempFolder.newFile("track_huge.db").apply { delete() }.absolutePath,
+        )
+        try {
+            val manager = TrackLogMaintenanceManager(userDb, localDs)
+            userDb.userDao().insertTrackPoints(
+                (1..10).map {
+                    TrackPointEntity(
+                        sessionId = "s", recordedAt = it.toLong(), lat = 35.0, lng = 139.0,
+                        accuracyMeters = 10f, speedMps = null, nearestStationId = null,
+                    )
+                },
+            )
+            val result = manager.pruneAndMaybeVacuum(
+                retentionDays = -1,
+                maxSizeMb = Int.MAX_VALUE,
+                trackingState = TrackingState.Paused,
+                nowMs = 100_000L,
+                batchSize = 0,
+            )
+            assertEquals(0, result.deletedRows)
+            assertEquals(10, userDb.userDao().countTrackPoints())
+        } finally {
+            userDb.close()
+        }
     }
 }

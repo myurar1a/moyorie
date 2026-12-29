@@ -140,9 +140,14 @@ class StationSpatialGrid(
             val d = calculator.distanceMeters(lat, lng, station.lat, station.lng)
             if (heap.size < k) {
                 heap.offer(NearbyStation(station, d))
-            } else if (d < heap.peek()!!.distanceMeters) {
-                heap.poll()
-                heap.offer(NearbyStation(station, d))
+            } else {
+                val worst = heap.peek()!!
+                if (d < worst.distanceMeters ||
+                    (d == worst.distanceMeters && station.stationId < worst.station.stationId)
+                ) {
+                    heap.poll()
+                    heap.offer(NearbyStation(station, d))
+                }
             }
         }
     }
@@ -164,7 +169,7 @@ class StationSpatialGrid(
         val maxLatRad = Math.toRadians(maxOf(abs(northEdgeLat), abs(southEdgeLat)).coerceAtMost(89.0))
         // Conservative lower bound (slightly smaller than true WGS84 arc length) to prevent false pruning.
         val latMeters = minDLatDeg * 110_574.0
-        val lngMeters = minDLngDeg * 111_320.0 * cos(maxLatRad).coerceAtLeast(0.0)
+        val lngMeters = minDLngDeg * 110_574.0 * cos(maxLatRad).coerceAtLeast(0.0)
         return min(latMeters, lngMeters)
     }
 

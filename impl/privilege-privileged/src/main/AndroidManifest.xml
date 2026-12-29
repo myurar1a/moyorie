@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Declared only in privileged variants; never included in standard variants. -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Phase 5 privileged implementation pending. RECEIVE_BOOT_COMPLETED and
+         the BootCompletedReceiver are added together with the code that
+         handles them; declaring the permission alone would be unused. -->
 </manifest>

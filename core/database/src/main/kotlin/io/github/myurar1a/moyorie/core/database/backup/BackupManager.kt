@@ -1,9 +1,10 @@
 package io.github.myurar1a.moyorie.core.database.backup
 
+import androidx.room.withTransaction
 import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
 import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.database.user.TargetStationEntity
-import io.github.myurar1a.moyorie.core.database.user.UserDao
+import io.github.myurar1a.moyorie.core.database.user.UserDatabase
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import kotlinx.serialization.SerialName
@@ -60,9 +61,10 @@ data class MoyorieBackupV1(
 }
 
 class BackupManager(
-    private val userDao: UserDao,
+    private val userDatabase: UserDatabase,
     private val appSettingsDataStore: AppSettingsDataStore,
 ) {
+    private val userDao get() = userDatabase.userDao()
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -90,6 +92,72 @@ class BackupManager(
         mergeSumCount: Boolean = false,
     ): MoyorieBackupV1 {
         val backup = json.decodeFromString<MoyorieBackupV1>(rawJson)
+        validateBackup(backup)
+
+        // Settings live in DataStore, outside the Room transaction. Apply them
+        // first and roll them back if the database transaction fails, so a
+        // failed restore never leaves half-restored records behind. (Process
+        // death between the two steps can still leave new settings with old
+        // records; records themselves are never partially restored.)
+        val previousSettings = appSettingsDataStore.get()
+        appSettingsDataStore.set(backup.settings)
+        try {
+            userDatabase.withTransaction {
+                restoreRecords(backup, mode, nowMs, mergeSumCount)
+            }
+        } catch (t: Throwable) {
+            runCatching { appSettingsDataStore.set(previousSettings) }
+            throw t
+        }
+        return backup
+    }
+
+    private fun validateBackup(backup: MoyorieBackupV1) {
+        require(backup.backupSchemaVersion == MoyorieBackupV1.CURRENT_SCHEMA_VERSION) {
+            "Unsupported backup_schema_version: ${backup.backupSchemaVersion}"
+        }
+        require(backup.accesses.map { it.stationId }.distinct().size == backup.accesses.size) {
+            "Duplicate station_id in backup accesses"
+        }
+        require(backup.targets.map { it.stationId }.distinct().size == backup.targets.size) {
+            "Duplicate station_id in backup targets"
+        }
+        for (access in backup.accesses) {
+            require(access.stationId.isNotBlank()) { "Blank station_id in backup access" }
+            require(access.firstAccessedAt <= access.lastAccessedAt) {
+                "first_accessed_at after last_accessed_at for station ${access.stationId}"
+            }
+            require(AccessSource.entries.any { it.code == access.accessSource }) {
+                "Unknown access_source ${access.accessSource} for station ${access.stationId}"
+            }
+            requireValidCoordinates(access.latSnapshot, access.lngSnapshot, access.stationId)
+        }
+        for (target in backup.targets) {
+            require(target.stationId.isNotBlank()) { "Blank station_id in backup target" }
+            require(target.alertRadiusMeters == null || target.alertRadiusMeters >= 0) {
+                "Negative alert_radius_meters for station ${target.stationId}"
+            }
+            requireValidCoordinates(target.latSnapshot, target.lngSnapshot, target.stationId)
+        }
+        // A restored style URL must not silently redirect map tile requests
+        // (which reveal the displayed area) to an arbitrary cleartext host.
+        for (url in listOf(backup.settings.lightStyleUrl, backup.settings.darkStyleUrl)) {
+            require(url.startsWith("https://")) { "Map style URL must use https: $url" }
+        }
+    }
+
+    private fun requireValidCoordinates(lat: Double, lng: Double, stationId: String) {
+        require(lat.isFinite() && lat in -90.0..90.0 && lng.isFinite() && lng in -180.0..180.0) {
+            "Invalid coordinates for station $stationId: $lat, $lng"
+        }
+    }
+
+    private suspend fun restoreRecords(
+        backup: MoyorieBackupV1,
+        mode: BackupRestoreMode,
+        nowMs: Long,
+        mergeSumCount: Boolean,
+    ) {
         if (mode == BackupRestoreMode.OVERWRITE) {
             userDao.softDeleteAllActiveAccesses(nowMs)
             userDao.softDeleteAllActiveTargets(nowMs)
@@ -103,7 +171,8 @@ class BackupManager(
                         firstAccessedAt = access.firstAccessedAt,
                         lastAccessedAt = access.lastAccessedAt,
                         accessCount = access.accessCount.coerceAtLeast(1),
-                        accessSource = AccessSource.JSON_RESTORE.code,
+                        // Preserve the original source for round-trip fidelity.
+                        accessSource = access.accessSource,
                         stationNameSnapshot = access.stationNameSnapshot,
                         lineNameSnapshot = access.lineNameSnapshot,
                         latSnapshot = access.latSnapshot,
@@ -135,7 +204,11 @@ class BackupManager(
         }
 
         for (target in backup.targets) {
-            if (mode == BackupRestoreMode.OVERWRITE) {
+            val existing = userDao.findTargetRawForUpsert(target.stationId)
+            if (mode == BackupRestoreMode.OVERWRITE || existing == null || existing.isDeleted == 1) {
+                // Restore exactly as backed up. In particular, merging into a
+                // soft-deleted target must not force alertEnabled=true or reset
+                // createdAt the way a fresh UI registration does.
                 userDao.putTarget(
                     TargetStationEntity(
                         stationId = target.stationId,
@@ -163,9 +236,6 @@ class BackupManager(
                 )
             }
         }
-
-        appSettingsDataStore.set(backup.settings)
-        return backup
     }
 
     private fun StationAccessEntity.toDto() = BackupAccessDto(

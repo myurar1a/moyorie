@@ -10,8 +10,10 @@ import javax.inject.Singleton
 
 @Singleton
 class GithubAppUpdaterStub @Inject constructor() : AppUpdater {
-    override val isSupported: Boolean = true
-    override val channelName: String = "github-direct"
+    // Phase 5 not implemented yet: do not claim support, and do not declare
+    // REQUEST_INSTALL_PACKAGES ahead of the installer code (docs/05).
+    override val isSupported: Boolean = false
+    override val channelName: String = "github-direct (未実装)"
 }
 
 @Module

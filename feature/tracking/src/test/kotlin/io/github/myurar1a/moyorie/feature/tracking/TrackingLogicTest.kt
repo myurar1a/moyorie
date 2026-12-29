@@ -146,4 +146,27 @@ class TrackingLogicTest {
         assertTrue(TrackingNotifications.CHANNEL_TARGET_ALERT in ids)
         assertTrue(TrackingNotifications.CHANNEL_SYSTEM_ALERTS in ids)
     }
+
+    @Test
+    fun foregroundAppMonitorFoldSortsByTimestamp() {
+        // Out-of-order delivery must not resurrect a paused app.
+        val shuffled = listOf(
+            ForegroundEventSample("com.example.game", UsageEvents.Event.ACTIVITY_PAUSED, 3000L),
+            ForegroundEventSample("com.example.game", UsageEvents.Event.ACTIVITY_RESUMED, 1000L),
+            ForegroundEventSample("com.example.other", UsageEvents.Event.ACTIVITY_RESUMED, 2000L),
+        )
+        assertEquals(
+            "com.example.other",
+            ForegroundAppMonitor.foldForegroundPackage(null, shuffled),
+        )
+        // Long-foreground target: a single old RESUMED with no later events
+        // remains the foreground package (initial lookback must find it).
+        val longForeground = listOf(
+            ForegroundEventSample("com.example.game", UsageEvents.Event.ACTIVITY_RESUMED, 1000L),
+        )
+        assertEquals(
+            "com.example.game",
+            ForegroundAppMonitor.foldForegroundPackage(null, longForeground),
+        )
+    }
 }

@@ -65,9 +65,9 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideBackupManager(
-        userDao: UserDao,
+        userDatabase: UserDatabase,
         appSettingsDataStore: AppSettingsDataStore,
-    ): BackupManager = BackupManager(userDao, appSettingsDataStore)
+    ): BackupManager = BackupManager(userDatabase, appSettingsDataStore)
 
     @Provides
     @Singleton

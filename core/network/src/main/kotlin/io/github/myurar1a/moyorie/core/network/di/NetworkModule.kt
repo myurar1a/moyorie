@@ -4,6 +4,7 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import io.github.myurar1a.moyorie.core.database.preferences.DeviceLocalStateDataSource
 import io.github.myurar1a.moyorie.core.network.StationDbEtlClient
 import okhttp3.OkHttpClient
 import javax.inject.Singleton
@@ -21,8 +22,10 @@ object NetworkModule {
     @Singleton
     fun provideStationDbEtlClient(
         okHttpClient: OkHttpClient,
+        deviceLocalStateDataSource: DeviceLocalStateDataSource,
     ): StationDbEtlClient = StationDbEtlClient(
         okHttpClient = okHttpClient,
         userAgent = USER_AGENT,
+        deviceLocalState = deviceLocalStateDataSource,
     )
 }

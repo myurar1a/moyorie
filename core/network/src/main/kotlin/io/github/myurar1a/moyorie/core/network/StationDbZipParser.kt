@@ -43,8 +43,9 @@ object StationDbZipParser {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun parseZipStream(input: InputStream): ParsedDatasetPayload {
-        var stations: List<RawStationDto> = emptyList()
-        var lines: List<RawLineDto> = emptyList()
+        var stations: List<RawStationDto>? = null
+        var lines: List<RawLineDto>? = null
+        val seenEntries = HashSet<String>()
         val lineDetails = HashMap<Int, RawLineDetailDto>()
         val polylines = HashMap<Int, RawPolylineCollectionDto>()
 
@@ -53,6 +54,12 @@ object StationDbZipParser {
                 val entry = zis.nextEntry ?: break
                 if (!entry.isDirectory) {
                     val name = entry.name
+                    val isConsumedEntry = name == "json/station.json" || name == "json/line.json" ||
+                        (name.startsWith("json/line/") && name.endsWith(".json")) ||
+                        (name.startsWith("json/polyline/") && name.endsWith(".json"))
+                    require(!isConsumedEntry || seenEntries.add(name)) {
+                        "Duplicate ZIP entry: $name"
+                    }
                     when {
                         name == "json/station.json" -> {
                             stations = json.decodeFromString(
@@ -90,9 +97,13 @@ object StationDbZipParser {
                 zis.closeEntry()
             }
         }
+        val parsedStations = requireNotNull(stations) { "Missing json/station.json in station database ZIP" }
+        val parsedLines = requireNotNull(lines) { "Missing json/line.json in station database ZIP" }
+        require(parsedStations.isNotEmpty()) { "json/station.json contains no stations" }
+        require(parsedLines.isNotEmpty()) { "json/line.json contains no lines" }
         return ParsedDatasetPayload(
-            stations = stations,
-            lines = lines,
+            stations = parsedStations,
+            lines = parsedLines,
             lineDetailsByCode = lineDetails,
             polylinesByLineCode = polylines,
         )
@@ -119,6 +130,7 @@ object StationDbZipParser {
         companyNames: Map<Int, String>,
         updatedAtMs: Long,
     ): BuiltMasterDataset {
+        validateDatasetIdentities(main, extra)
         val mainLineByCode = main.lines.associateBy { it.code }
         val mainLineIdByCode = main.lines.associate { it.code to it.id.toString() }
 
@@ -138,6 +150,7 @@ object StationDbZipParser {
                     isEkimemoActive = 1,
                     activeStationCount = activeCount,
                     sortOrder = sortOrder,
+                    nameFormal = raw.nameFormal?.takeIf { it.isNotBlank() },
                 ),
             )
         }
@@ -217,6 +230,7 @@ object StationDbZipParser {
                         isEkimemoActive = 0, // Strictly derived from extra flag, NEVER from closed!
                         activeStationCount = 0,
                         sortOrder = nextSortOrder++,
+                        nameFormal = rawLine.nameFormal?.takeIf { it.isNotBlank() },
                     ),
                 )
                 extra.polylinesByLineCode[rawLine.code]?.let { collection ->
@@ -276,7 +290,7 @@ object StationDbZipParser {
             versionTag = mainVersionTag,
             extraVersionTag = if (extra != null) extraVersionTag else null,
             sourceRepo = DbMetadata.DEFAULT_SOURCE_REPO,
-            licenseSummary = DbMetadata.DEFAULT_LICENSE_SUMMARY,
+            licenseSummary = DbMetadata.licenseSummary(includeExtra = extra != null),
             stationCount = main.stations.size,
             extraStationCount = extraStationCount,
             lineCount = lineEntities.size,
@@ -289,6 +303,32 @@ object StationDbZipParser {
             stationLines = stationLines,
             polylines = polylineEntities,
         )
+    }
+
+    private fun validateDatasetIdentities(main: ParsedDatasetPayload, extra: ParsedDatasetPayload?) {
+        fun requireUnique(values: List<Int>, label: String) {
+            val duplicates = values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+            require(duplicates.isEmpty()) { "Duplicate $label: ${duplicates.sorted()}" }
+        }
+        requireUnique(main.stations.map { it.id }, "main station id")
+        requireUnique(main.stations.map { it.code }, "main station code")
+        requireUnique(main.lines.map { it.id }, "main line id")
+        requireUnique(main.lines.map { it.code }, "main line code")
+        if (extra == null) return
+        val extraStations = extra.stations.filter { it.extra }
+        val extraLines = extra.lines.filter { it.extra }
+        requireUnique(extraStations.map { it.id }, "extra station id")
+        requireUnique(extraStations.map { it.code }, "extra station code")
+        requireUnique(extraLines.map { it.id }, "extra line id")
+        requireUnique(extraLines.map { it.code }, "extra line code")
+        fun requireNoCollision(mainValues: List<Int>, extraValues: List<Int>, label: String) {
+            val collisions = mainValues.toSet().intersect(extraValues.toSet())
+            require(collisions.isEmpty()) { "Extra $label collides with main: ${collisions.sorted()}" }
+        }
+        requireNoCollision(main.stations.map { it.id }, extraStations.map { it.id }, "station id")
+        requireNoCollision(main.stations.map { it.code }, extraStations.map { it.code }, "station code")
+        requireNoCollision(main.lines.map { it.id }, extraLines.map { it.id }, "line id")
+        requireNoCollision(main.lines.map { it.code }, extraLines.map { it.code }, "line code")
     }
 
     private fun appendPolylines(

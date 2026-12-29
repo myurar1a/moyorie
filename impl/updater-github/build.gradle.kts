@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt.android)
 }
@@ -21,8 +20,8 @@ android {
 
 dependencies {
     api(project(":core:updater"))
-    implementation(libs.okhttp)
-    implementation(libs.kotlinx.serialization.json)
+    // OkHttp / serialization are added in Phase 5 together with the
+    // updater implementation that uses them.
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 }

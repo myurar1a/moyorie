@@ -11,12 +11,6 @@ class CoreModelTest {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
-    fun stationIdPreservesRawTextValue() {
-        val id = StationId("1")
-        assertEquals("1", id.value)
-    }
-
-    @Test
     fun appSettingsDefaultsAndSerializationRoundTrip() {
         val settings = AppSettings()
         assertFalse(settings.showArchivedAccessedStations)
@@ -41,5 +35,10 @@ class CoreModelTest {
         assertNull(meta.extraVersionTag)
         assertEquals(0, meta.extraStationCount)
         assertTrue(meta.licenseSummary.contains("CC BY-SA 4.0"))
+        assertTrue(meta.licenseSummary.contains("駅データ.jp"))
+        assertTrue(meta.licenseSummary.contains("国土数値情報"))
+        assertTrue(meta.licenseSummary.contains("生命・安全"))
+        assertFalse(meta.licenseSummary.contains("wikipedia"))
+        assertTrue(DbMetadata.licenseSummary(includeExtra = true).contains("wikipedia"))
     }
 }

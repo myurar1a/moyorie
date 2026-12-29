@@ -17,7 +17,7 @@
 | `version_tag` | TEXT | NOT NULL | 例：`v20261225`（`main` データ版） |
 | `extra_version_tag` | TEXT | NULL | `NULL`: `main` のみ / `vYYYYMMDD`: `extra` 込み |
 | `source_repo` | TEXT | NOT NULL | `Seo-4d696b75/station_database` |
-| `license_summary` | TEXT | NOT NULL | `CC BY-SA 4.0 (Seo-4d696b75/station_database)` |
+| `license_summary` | TEXT | NOT NULL | `CC BY-SA 4.0 (Seo-4d696b75/station_database)。出典: 駅データ.jp、【駅メモ！】駅の思い出、国土数値情報（`extra` 込み時は `wikipedia - 日本の廃止鉄道路線` を追加）。正確性は保証されず、生命・安全に関わる用途には使用できません。` |
 | `station_count` | INTEGER | NOT NULL | 駅メモ収録駅数（`is_ekimemo_active = 1` 件数） |
 | `extra_station_count` | INTEGER | NOT NULL DEFAULT 0 | `extra` 独自追加駅数（`is_ekimemo_active = 0` 件数） |
 | `line_count` | INTEGER | NOT NULL | 路線数 |
@@ -35,6 +35,7 @@
 | `is_ekimemo_active` | INTEGER | NOT NULL DEFAULT 1 | `1`: `out/main/` 収録（駅メモ上有効） / `0`: `out/extra/` 独自追加（駅メモ未登録） |
 | `active_station_count` | INTEGER | NOT NULL DEFAULT 0 | 達成率分母用キャッシュ（`out/main/` 基準で `!closed` 件数） |
 | `sort_order` | INTEGER | NOT NULL DEFAULT 0 | 表示順（`line.json` 配列の0始まり順） |
+| `name_formal` | TEXT | NULL | 路線正式名（`name` と同一時は上流で省略され `NULL`）。検索ランキング専用（docs/02 §5）。スキーマv2で追加（`MIGRATION_1_2`） |
 
 ### 2.3 `stations`（駅マスタ）
 | カラム | 型 | 制約 | 説明 |
@@ -143,8 +144,11 @@
    - 併せて `https://raw.githubusercontent.com/Seo-4d696b75/station_database/v{version}/src/company.csv` をベストエフォート取得し `company_code` で JOIN（失敗時は `NULL`）。
 3. テンポラリ `station_staging.db` へバッチトランザクション（`encoded_coords` 含め Room パラメータバインド必須）でインポート＆インデックス作成（`room_master_table` 含め Room スキーマ一致）。
 4. `stations > 0`, `lines > 0`, `PRAGMA quick_check == "ok"` を検証。
-5. `StationDatabaseHolder` による `ReadWriteLock` 排他制御（**全DAO読み取りクエリも `ReadLock` 配下で保護**）：
-   - `WriteLock` 取得 → 現行 `StationDatabase` をクローズ → **残存する旧 `station.db-wal` / `station.db-shm` / `station.db-journal` を完全削除** → `station_staging.db` を `station.db` へアトミックリネーム置換 → 再オープン → `WriteLock` 解放 → `StationDataVersionFlow` 発行（空間インデックス・地図レイヤー自動リロード）。
+5. `StationDatabaseHolder` による読み書きロック排他制御（`:core:common` の `ReadWriteMutex`。**DAO読み取りは並行実行可・ネスト可**、初期化/スワップ/クローズは書込ロックで直列化）：
+   - ETL（ダウンロード〜staging構築）自体もクライアント内Mutexで直列化し、固定stagingパスの競合を防ぐ。同一バージョンの再構築はメモリキャッシュから行いZIPを再取得しない。
+   - スワップは書込ロック内で staging検証（件数・メタデータ・`quick_check`）→ 現行DBクローズ → 旧サイドカー（`-wal`/`-shm`/`-journal`）削除 → 現行ファイルを `station.db.bak` へ退避 → stagingをリネーム設置（別ファイルシステム時は同一ディレクトリ内テンポラリへコピーしてからリネームし、現行ファイルを直接上書きコピーしない）→ 新ファイルを開いて再検証 → バックアップ削除 → `stationDataVersion` 発行、の順で行う。設置後の失敗はバックアップからロールバックして旧DBを再オープンし、Holderを使用可能な状態に保つ。検証に落ちた新ファイルは `station.db.corrupt` へ隔離する。
+   - 初期化は遅延実行（初回読み取り/スワップ時）で、現行ファイルの検証に失敗した場合は隔離のうえ `station.db.bak` → 同梱seedの順に復旧する。空ファイル・破損ファイルのまま空DBとして運用しない。
+   - `latest_info` のETagは、対応バージョンの構築成功後にのみ確定・永続化する（確認時点で確定するとダウンロード失敗が次回「更新なし」に化けるため）。
 
 ## 5. DataStore 分離設計
 バックアップ対象の `AppSettings` と、端末ローカル一時UI・内部状態の `DeviceLocalState` を別ファイルに分離する。
@@ -153,7 +157,7 @@
 - **測位・記録**：`minIntervalMs: Long` (`3000L`, 許容 `200L..300_000L`), `minDistanceMeters: Float` (`10f`, 下限 `0f`), `autoFillEnabled` (`true`), `autoFillAllowWarp` (`true`), `autoFillMaxAccuracyMeters` (`100f`), `trackLogEnabled` (`false`), `trackLogMinIntervalMs` (`5000L`), `trackLogMinDistanceMeters` (`20f`), `trackLogAccuracyFilterMeters` (`100f`), `trackRetentionDays` (`30` / `-1`無制限), `trackMaxSizeMb` (`50` / `-1`無制限)
 - **計算・抽出**：`distanceMode` (`SIMPLE_APPROX` / `GEODESIC_VINCENTY`), `nearbyLimitType` (`COUNT` / `RADIUS` / `BOTH`), `nearbyStationCount` (`12`), `nearbyRadiusKm` (`10.0`)
 - **高度な設定（参考表示・拡張データ）**：`showArchivedAccessedStations` (`false`), `includeExtraDataset` (`false`), `showExtraClosedStations` (`false`)（UI制御は `docs/04` §4 参照）
-- **地図・外観**：`mapEngine` (`MAPLIBRE` / `GOOGLE_MAPS`), `lightStyleUrl`, `darkStyleUrl`, `themeMode` (`SYSTEM` / `LIGHT` / `DARK`), `showVoronoi` (`true`), `showRadarCircles` (`true`), `showLinePolylines` (`true`)
+- **地図・外観**：`mapEngine` (`MAPLIBRE` / `GOOGLE_MAPS`), `lightStyleUrl`, `darkStyleUrl`, `themeMode` (`SYSTEM` / `LIGHT` / `DARK`), `showVoronoi` (`true`), `showRadarCircles` (`false`。Phase 4.5で既定OFFへ変更), `showLinePolylines` (`true`)
 - **通知・TTS・オーバーレイ**：`reNotifyCooldownMinutes` (`5`), `distinctAccessNotification` (`true`), `defaultTargetRadiusMeters` (`500`), `ttsEnabled` (`false`), `ttsTargetFilter` (`TtsTargetFilter.ALL` / `UNACCESSED_ONLY` / `TARGET_ONLY`), `ttsAlwaysReadTargetAlert` (`true`), `ttsPreferKana` (`true`), `ttsSpeechRate` (`1.0f`), `bannerOverlayEnabled` (`true`), `bannerDurationSec` (`4`), `miniHudEnabled` (`false`), `miniHudAlpha` (`0.85f`), `miniHudTapAction` (`OPEN_APP` / `EXPAND_RADAR` / `EXPAND_MAPLIBRE`), `suppressWhenTargetAppForeground` (`true`), `targetAppPackages` (`Set<String>`)
 - **特権（`privileged`のみ）**：`privilegeBackend` (`AUTO` / `ROOT_ONLY` / `SHIZUKU_ONLY` / `DISABLED`), `autoStartOnBoot` (`false`), `lmkdProtectionEnabled` (`false`), `realtimeForegroundMonitor` (`false`), `wifiScanThrottleDisabled` (`false`), `stationaryThrottleDisabled` (`false`)
 - **自己更新（`direct`のみ）**：`autoCheckAppUpdates` (`true`), `dismissedUpdateVersionCode` (`0`)
@@ -165,8 +169,10 @@
 | `miniHudPosXRatio` | `Float` (`0.0f..1.0f`) | `1.0f` | 安全領域幅に対する水平比率 |
 | `miniHudPosYRatio` | `Float` (`0.0f..1.0f`) | `0.25f` | 安全領域高さに対する垂直比率 |
 | `miniHudCollapsed` | `Boolean` | `false` | 折りたたみ状態 |
-| `pendingVacuumDeletedTrackCount` | `Int` | `0` | 前回 `VACUUM` 以降の削除累計件数 |
+| `pendingVacuumDeletedTrackCount` | `Int` | `0` | 前回 `VACUUM` 以降の削除累計件数（完了時は観測値の減算で消費し、実行中の加算を失わない） |
 | `lastTrackVacuumAtMs` | `Long` | `0L` | 最終 `VACUUM` 実行日時（Epoch millis） |
+| `stationDbMainEtag` / `stationDbMainEtagVersionTag` | `String?` | `null` | `latest_info.json` のETagと対応バージョンタグ（構築成功後に保存） |
+| `stationDbExtraEtag` / `stationDbExtraEtagVersionTag` | `String?` | `null` | `latest_info.extra.json` のETagと対応バージョンタグ（同上） |
 
 ## 6. 一括JSONバックアップ & 汎用CSVインポート
 ### 6.1 一括JSONバックアップ（`moyorie_backup_v1.json`）

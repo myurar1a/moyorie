@@ -20,6 +20,7 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
+import io.github.myurar1a.moyorie.core.model.BoundingBox
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -75,8 +76,18 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
 
         val mapView = remember { MapView(context) }
         var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
-        var loadedStyleUrl by remember { mutableStateOf<String?>(null) }
+        // Style state machine: requestedUrl is what the payload asks for,
+        // loadingUrl is the in-flight setStyle call, activeStyle is usable.
+        // A failure must not leave requestedUrl marked as loaded (the old
+        // code did exactly that, so a bad custom URL blanked the map until
+        // the URL changed again).
+        var requestedStyleUrl by remember { mutableStateOf<String?>(null) }
+        var requestedRetrySequence by remember { mutableStateOf<Long?>(null) }
+        var loadingStyleUrl by remember { mutableStateOf<String?>(null) }
         var activeStyle by remember { mutableStateOf<Style?>(null) }
+        var lastAppliedPayload by remember { mutableStateOf<MapOverlayPayload?>(null) }
+        var lastAppliedCommandSequence by remember { mutableStateOf<Long?>(null) }
+        var styleGeneration by remember { mutableStateOf(0) }
 
         val lifecycleBridge = remember(mapView) {
             MiniMapLifecycleBridge(
@@ -112,12 +123,82 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
             }
         }
 
+        fun visibleBounds(map: MapLibreMap): BoundingBox? = runCatching {
+            val b = map.projection.visibleRegion.latLngBounds
+            BoundingBox(
+                minLat = b.latitudeSouth,
+                maxLat = b.latitudeNorth,
+                minLng = b.longitudeWest,
+                maxLng = b.longitudeEast,
+            ).takeIf { MapCameraLogic.isUsableBounds(it) }
+        }.getOrNull()
+
+        fun reportCameraIdle(map: MapLibreMap) {
+            val pos = map.cameraPosition
+            val target = pos.target ?: return
+            // Echo the current follow mode; only a user gesture ends it.
+            latestCallbacks.onCameraMoved(
+                MapCameraState(
+                    lat = target.latitude,
+                    lng = target.longitude,
+                    zoom = pos.zoom,
+                    bearing = pos.bearing,
+                    followUser = latestPayload.camera.followUser,
+                ),
+                visibleBounds(map),
+            )
+        }
+
+        fun loadStyle(map: MapLibreMap, url: String) {
+            val generation = ++styleGeneration
+            loadingStyleUrl = url
+            activeStyle = null
+            lastAppliedPayload = null
+            map.setStyle(Style.Builder().fromUri(url)) { style ->
+                if (generation != styleGeneration) return@setStyle // superseded
+                loadingStyleUrl = null
+                installOverlayLayers(style)
+                activeStyle = style
+                applyOverlayData(style, latestPayload, previous = null)
+                lastAppliedPayload = latestPayload
+            }
+        }
+
         AndroidView(
             modifier = modifier.fillMaxSize(),
             factory = {
                 mapView.apply {
+                    addOnDidFailLoadingMapListener { errorMessage ->
+                        val failedUrl = loadingStyleUrl ?: return@addOnDidFailLoadingMapListener
+                        loadingStyleUrl = null
+                        styleGeneration++ // invalidate the failed load's callback
+                        val fallback = if (latestPayload.isDarkTheme) {
+                            MapOverlayPayload.DEFAULT_OPENFREEMAP_DARK
+                        } else {
+                            MapOverlayPayload.DEFAULT_OPENFREEMAP_LIGHT
+                        }
+                        latestCallbacks.onStyleLoadFailed(
+                            "地図スタイルの読み込みに失敗しました: $errorMessage",
+                        )
+                        val map = mapInstance
+                        if (map != null && failedUrl != fallback) {
+                            // Recover with the bundled default style. The
+                            // requested (custom) URL stays unloaded, so a
+                            // later retry sequence or URL change reloads it;
+                            // without one we do not loop retrying a bad URL.
+                            loadStyle(map, fallback)
+                        }
+                    }
+                    addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                            mapInstance?.let { map -> post { reportCameraIdle(map) } }
+                        }
+                    }
                     getMapAsync { map ->
                         mapInstance = map
+                        // Initial position already reflects the latest camera
+                        // state, so any pending command counts as applied.
+                        lastAppliedCommandSequence = latestPayload.cameraCommand?.sequence
                         map.moveCamera(
                             CameraUpdateFactory.newCameraPosition(
                                 CameraPosition.Builder()
@@ -127,19 +208,12 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                                     .build(),
                             ),
                         )
-                        map.addOnCameraIdleListener {
-                            val pos = map.cameraPosition
-                            val target = pos.target ?: return@addOnCameraIdleListener
-                            latestCallbacks.onCameraMoved(
-                                MapCameraState(
-                                    lat = target.latitude,
-                                    lng = target.longitude,
-                                    zoom = pos.zoom,
-                                    bearing = pos.bearing,
-                                    followUser = false,
-                                ),
-                            )
+                        map.addOnCameraMoveStartedListener { reason ->
+                            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                latestCallbacks.onUserCameraGesture()
+                            }
                         }
+                        map.addOnCameraIdleListener { reportCameraIdle(map) }
                         map.addOnMapClickListener { latLng ->
                             val cluster = MapGeoJsonBuilder.resolveTappedCluster(
                                 tapLat = latLng.latitude,
@@ -159,27 +233,49 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
             },
             update = {
                 val map = mapInstance ?: return@AndroidView
-                if (loadedStyleUrl != payload.styleUrl) {
-                    loadedStyleUrl = payload.styleUrl
-                    activeStyle = null
-                    map.setStyle(Style.Builder().fromUri(payload.styleUrl)) { style ->
-                        installOverlayLayers(style)
-                        activeStyle = style
-                        applyOverlayData(style, latestPayload)
-                    }
+                if (requestedStyleUrl != payload.styleUrl ||
+                    requestedRetrySequence != payload.styleRetrySequence
+                ) {
+                    requestedStyleUrl = payload.styleUrl
+                    requestedRetrySequence = payload.styleRetrySequence
+                    loadStyle(map, payload.styleUrl)
                 } else {
-                    activeStyle?.let { style -> applyOverlayData(style, payload) }
+                    activeStyle?.let { style ->
+                        if (payload != lastAppliedPayload) {
+                            applyOverlayData(style, payload, previous = lastAppliedPayload)
+                            lastAppliedPayload = payload
+                        }
+                    }
                 }
-                if (payload.camera.followUser) {
-                    map.animateCamera(
-                        CameraUpdateFactory.newCameraPosition(
-                            CameraPosition.Builder()
-                                .target(LatLng(payload.camera.lat, payload.camera.lng))
-                                .zoom(payload.camera.zoom)
-                                .bearing(payload.camera.bearing)
-                                .build(),
-                        ),
+
+                val command = payload.cameraCommand
+                if (MapCameraLogic.shouldApplyCommand(lastAppliedCommandSequence, command) && command != null) {
+                    lastAppliedCommandSequence = command.sequence
+                    val update = CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(command.lat, command.lng))
+                            .zoom(command.zoom)
+                            .bearing(command.bearing)
+                            .build(),
                     )
+                    if (command.animate) map.animateCamera(update) else map.moveCamera(update)
+                } else if (payload.camera.followUser) {
+                    val pos = map.cameraPosition
+                    val target = pos.target
+                    if (target != null && MapCameraLogic.cameraDiffers(
+                            target.latitude, target.longitude, pos.zoom, pos.bearing, payload.camera,
+                        )
+                    ) {
+                        map.animateCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(LatLng(payload.camera.lat, payload.camera.lng))
+                                    .zoom(payload.camera.zoom)
+                                    .bearing(payload.camera.bearing)
+                                    .build(),
+                            ),
+                        )
+                    }
                 }
             },
         )
@@ -306,55 +402,90 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
         const val SRC_USER_ACCURACY = "src_moyorie_user_accuracy"
         const val SRC_USER_DOT = "src_moyorie_user_dot"
 
-        fun applyOverlayData(style: Style, payload: MapOverlayPayload) {
-            style.getSourceAs<GeoJsonSource>(SRC_LINES_MAIN)?.setGeoJson(
-                if (payload.showLinePolylines) {
-                    MapGeoJsonBuilder.buildLinesGeoJson(payload.lineSegments, payload.isDarkTheme, extraOnly = false)
-                } else {
-                    MapGeoJsonBuilder.EMPTY_COLLECTION
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_LINES_EXTRA)?.setGeoJson(
-                if (payload.showLinePolylines) {
-                    MapGeoJsonBuilder.buildLinesGeoJson(payload.lineSegments, payload.isDarkTheme, extraOnly = true)
-                } else {
-                    MapGeoJsonBuilder.EMPTY_COLLECTION
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_VORONOI)?.setGeoJson(
-                if (payload.showVoronoi) {
-                    MapGeoJsonBuilder.buildVoronoiGeoJson(
-                        cells = payload.voronoiCells,
-                        nearestStationId = payload.nearestStationId,
-                        selectedStationId = payload.selectedStationId,
-                    )
-                } else {
-                    MapGeoJsonBuilder.EMPTY_COLLECTION
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_TRACK)?.setGeoJson(
-                MapGeoJsonBuilder.buildTrackGeoJson(payload.trackPoints),
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_RADAR)?.setGeoJson(
-                if (payload.showDistanceCircles) {
-                    MapGeoJsonBuilder.buildDistanceCirclesGeoJson(
-                        center = payload.userLocation?.point,
-                        intervalMeters = payload.distanceCircleIntervalMeters,
-                        count = payload.distanceCircleCount,
-                    )
-                } else {
-                    MapGeoJsonBuilder.EMPTY_COLLECTION
-                },
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_PINS)?.setGeoJson(
-                MapGeoJsonBuilder.buildPinsGeoJson(payload.pins, payload.isDarkTheme),
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_USER_ACCURACY)?.setGeoJson(
-                MapGeoJsonBuilder.buildUserLocationAccuracyGeoJson(payload.userLocation),
-            )
-            style.getSourceAs<GeoJsonSource>(SRC_USER_DOT)?.setGeoJson(
-                MapGeoJsonBuilder.buildUserLocationDotGeoJson(payload.userLocation),
-            )
+        /**
+         * Applies overlay data, rebuilding only the GeoJSON groups whose
+         * inputs changed since [previous] (null = apply everything, e.g.
+         * right after a style load). Rebuilding every source on every
+         * recomposition was the main redraw cost while tracking.
+         */
+        fun applyOverlayData(style: Style, payload: MapOverlayPayload, previous: MapOverlayPayload? = null) {
+            if (previous == null ||
+                previous.lineSegments != payload.lineSegments ||
+                previous.showLinePolylines != payload.showLinePolylines ||
+                previous.isDarkTheme != payload.isDarkTheme
+            ) {
+                style.getSourceAs<GeoJsonSource>(SRC_LINES_MAIN)?.setGeoJson(
+                    if (payload.showLinePolylines) {
+                        MapGeoJsonBuilder.buildLinesGeoJson(payload.lineSegments, payload.isDarkTheme, extraOnly = false)
+                    } else {
+                        MapGeoJsonBuilder.EMPTY_COLLECTION
+                    },
+                )
+                style.getSourceAs<GeoJsonSource>(SRC_LINES_EXTRA)?.setGeoJson(
+                    if (payload.showLinePolylines) {
+                        MapGeoJsonBuilder.buildLinesGeoJson(payload.lineSegments, payload.isDarkTheme, extraOnly = true)
+                    } else {
+                        MapGeoJsonBuilder.EMPTY_COLLECTION
+                    },
+                )
+            }
+            if (previous == null ||
+                previous.voronoiCells != payload.voronoiCells ||
+                previous.nearestStationId != payload.nearestStationId ||
+                previous.selectedStationId != payload.selectedStationId ||
+                previous.showVoronoi != payload.showVoronoi
+            ) {
+                style.getSourceAs<GeoJsonSource>(SRC_VORONOI)?.setGeoJson(
+                    if (payload.showVoronoi) {
+                        MapGeoJsonBuilder.buildVoronoiGeoJson(
+                            cells = payload.voronoiCells,
+                            nearestStationId = payload.nearestStationId,
+                            selectedStationId = payload.selectedStationId,
+                        )
+                    } else {
+                        MapGeoJsonBuilder.EMPTY_COLLECTION
+                    },
+                )
+            }
+            if (previous == null || previous.trackPoints != payload.trackPoints) {
+                style.getSourceAs<GeoJsonSource>(SRC_TRACK)?.setGeoJson(
+                    MapGeoJsonBuilder.buildTrackGeoJson(payload.trackPoints),
+                )
+            }
+            if (previous == null ||
+                previous.userLocation != payload.userLocation ||
+                previous.showDistanceCircles != payload.showDistanceCircles ||
+                previous.distanceCircleIntervalMeters != payload.distanceCircleIntervalMeters ||
+                previous.distanceCircleCount != payload.distanceCircleCount
+            ) {
+                style.getSourceAs<GeoJsonSource>(SRC_RADAR)?.setGeoJson(
+                    if (payload.showDistanceCircles) {
+                        MapGeoJsonBuilder.buildDistanceCirclesGeoJson(
+                            center = payload.userLocation?.point,
+                            intervalMeters = payload.distanceCircleIntervalMeters,
+                            count = payload.distanceCircleCount,
+                        )
+                    } else {
+                        MapGeoJsonBuilder.EMPTY_COLLECTION
+                    },
+                )
+            }
+            if (previous == null ||
+                previous.pins != payload.pins ||
+                previous.isDarkTheme != payload.isDarkTheme
+            ) {
+                style.getSourceAs<GeoJsonSource>(SRC_PINS)?.setGeoJson(
+                    MapGeoJsonBuilder.buildPinsGeoJson(payload.pins, payload.isDarkTheme),
+                )
+            }
+            if (previous == null || previous.userLocation != payload.userLocation) {
+                style.getSourceAs<GeoJsonSource>(SRC_USER_ACCURACY)?.setGeoJson(
+                    MapGeoJsonBuilder.buildUserLocationAccuracyGeoJson(payload.userLocation),
+                )
+                style.getSourceAs<GeoJsonSource>(SRC_USER_DOT)?.setGeoJson(
+                    MapGeoJsonBuilder.buildUserLocationDotGeoJson(payload.userLocation),
+                )
+            }
         }
     }
 }

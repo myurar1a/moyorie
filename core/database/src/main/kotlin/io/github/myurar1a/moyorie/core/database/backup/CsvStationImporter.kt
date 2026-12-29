@@ -1,6 +1,7 @@
 package io.github.myurar1a.moyorie.core.database.backup
 
-import io.github.myurar1a.moyorie.core.database.user.UserDao
+import androidx.room.withTransaction
+import io.github.myurar1a.moyorie.core.database.user.UserDatabase
 import io.github.myurar1a.moyorie.core.engine.SimpleApproxDistanceCalculator
 import io.github.myurar1a.moyorie.core.engine.StationSearchNormalizer
 import io.github.myurar1a.moyorie.core.model.AccessSource
@@ -82,7 +83,7 @@ class CsvStationImporter {
         val startIdx = if (mapping.hasHeader && allRows.isNotEmpty()) 1 else 0
 
         val byId = stations.associateBy { it.stationId }
-        val bySourceCode = stations.associateBy { it.sourceCode }
+        val bySourceCode = stations.groupBy { it.sourceCode }
         val byNormName = HashMap<String, MutableList<Station>>()
         for (s in stations) {
             val tokens = LinkedHashSet<String>()
@@ -119,9 +120,16 @@ class CsvStationImporter {
 
             // 2. source_code exact match
             val rawCode = mapping.sourceCodeCol?.let { row.getOrNull(it)?.trim() }.orEmpty()
-            val byCodeHit = if (rawCode.isNotEmpty()) bySourceCode[rawCode] else null
-            if (byCodeHit != null) {
-                resolved.add(CsvResolutionResult.Resolved(i, byCodeHit, accessedAtMs, count))
+            val byCodeHits = if (rawCode.isNotEmpty()) bySourceCode[rawCode].orEmpty() else emptyList()
+            if (byCodeHits.size == 1) {
+                resolved.add(CsvResolutionResult.Resolved(i, byCodeHits[0], accessedAtMs, count))
+                continue
+            }
+            if (byCodeHits.size > 1) {
+                // Duplicate source_code must not silently resolve to the last station.
+                needsReview.add(
+                    CsvResolutionResult.NeedsReview(i, row, byCodeHits.distinctBy { it.stationId }),
+                )
                 continue
             }
 
@@ -185,24 +193,29 @@ class CsvStationImporter {
 
     suspend fun commitResolved(
         items: List<CsvResolutionResult.Resolved>,
-        userDao: UserDao,
+        userDatabase: UserDatabase,
         nowMs: Long,
         mergeSumCount: Boolean = false,
     ) {
-        for (item in items) {
-            userDao.upsertAccess(
-                stationId = item.station.stationId,
-                eventTimestampMs = item.accessedAtMs,
-                accessSource = AccessSource.CSV_IMPORT,
-                stationNameSnapshot = item.station.name,
-                lineNameSnapshot = item.station.primaryLineName,
-                latSnapshot = item.station.lat,
-                lngSnapshot = item.station.lng,
-                nowMs = nowMs,
-                importedCountOrOne = item.count,
-                isMergeImport = true,
-                mergeSumCount = mergeSumCount,
-            )
+        // Single transaction (docs/01 §6.2): a failure midway must not leave
+        // a partially imported CSV behind.
+        userDatabase.withTransaction {
+            val userDao = userDatabase.userDao()
+            for (item in items) {
+                userDao.upsertAccess(
+                    stationId = item.station.stationId,
+                    eventTimestampMs = item.accessedAtMs,
+                    accessSource = AccessSource.CSV_IMPORT,
+                    stationNameSnapshot = item.station.name,
+                    lineNameSnapshot = item.station.primaryLineName,
+                    latSnapshot = item.station.lat,
+                    lngSnapshot = item.station.lng,
+                    nowMs = nowMs,
+                    importedCountOrOne = item.count,
+                    isMergeImport = true,
+                    mergeSumCount = mergeSumCount,
+                )
+            }
         }
     }
 
@@ -227,7 +240,8 @@ class CsvStationImporter {
                         field.append(ch)
                     }
                 }
-                ch == '"' -> inQuotes = true
+                ch == '"' && field.isEmpty() -> inQuotes = true
+                ch == '"' -> field.append(ch)
                 ch == ',' -> {
                     currentRow.add(field.toString())
                     field.clear()

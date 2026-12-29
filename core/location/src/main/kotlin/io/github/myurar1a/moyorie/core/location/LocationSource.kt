@@ -43,6 +43,14 @@ data class LocationAvailability(
 
 interface LocationSource {
     val id: String
+
+    /**
+     * Location stream contract: the flow never completes normally while the
+     * collector is active. Permission loss, no enabled provider, provider
+     * shutdown, or a platform request failure must terminate the flow with
+     * that exception as the cause, so the collector can surface the error and
+     * re-subscribe instead of sitting in a silent "Running" state.
+     */
     fun observeLocations(config: LocationStreamConfig): Flow<LocationFix>
     suspend fun getLastKnownLocation(): LocationFix?
     fun inspectAvailability(): LocationAvailability
@@ -66,13 +74,13 @@ class AospLocationSource @Inject constructor(
         val manager = locationManager
         val hasFine = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
         val hasBg = hasPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-        val providers = manager?.allProviders.orEmpty()
         val enabled = manager?.getProviders(true).orEmpty()
         return LocationAvailability(
             isAvailable = hasFine && manager != null && enabled.isNotEmpty(),
             hasFinePermission = hasFine,
             hasBackgroundPermission = hasBg,
-            activeProviders = providers,
+            // "Active" means currently enabled, not merely present on the device.
+            activeProviders = enabled,
         )
     }
 
@@ -97,28 +105,55 @@ class AospLocationSource @Inject constructor(
     @SuppressLint("MissingPermission")
     override fun observeLocations(config: LocationStreamConfig): Flow<LocationFix> = callbackFlow {
         val manager = locationManager
-        if (manager == null || !hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            close()
+        if (manager == null) {
+            close(IllegalStateException("LocationManagerが利用できません"))
+            return@callbackFlow
+        }
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            close(SecurityException("ACCESS_FINE_LOCATIONが許可されていません"))
             return@callbackFlow
         }
 
         val minInterval = config.minUpdateIntervalMs()
         val providers = selectProviders(manager)
         if (providers.isEmpty()) {
-            close()
+            // e.g. device location is OFF: FUSED_PROVIDER exists but is
+            // disabled, so registering would succeed yet never emit.
+            close(IllegalStateException("有効な位置情報プロバイダがありません（端末の位置情報がOFFの可能性）"))
             return@callbackFlow
         }
 
         var lastEmitted: Location? = null
-        val listener = LocationListener { location ->
-            if (shouldAcceptFix(lastEmitted, location)) {
-                lastEmitted = location
-                trySend(location.toFix())
+        // Providers that are currently enabled. Callbacks arrive on the main
+        // looper, so this set needs no synchronization.
+        val enabledProviders = providers.toMutableSet()
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                if (shouldAcceptFix(lastEmitted, location)) {
+                    // Only advance arbitration state when the fix was actually
+                    // delivered; a dropped fix must not suppress the next one.
+                    if (trySend(location.toFix()).isSuccess) {
+                        lastEmitted = location
+                    }
+                }
+            }
+
+            override fun onProviderDisabled(provider: String) {
+                enabledProviders.remove(provider)
+                if (enabledProviders.isEmpty()) {
+                    close(IllegalStateException("位置情報プロバイダが無効化されました: $provider"))
+                }
+            }
+
+            override fun onProviderEnabled(provider: String) {
+                if (provider in providers) enabledProviders.add(provider)
             }
         }
 
+        var registered = 0
+        var firstFailure: Exception? = null
         for (provider in providers) {
-            runCatching {
+            try {
                 manager.requestLocationUpdates(
                     provider,
                     minInterval,
@@ -126,7 +161,14 @@ class AospLocationSource @Inject constructor(
                     listener,
                     Looper.getMainLooper(),
                 )
+                registered++
+            } catch (e: Exception) {
+                if (firstFailure == null) firstFailure = e
             }
+        }
+        if (registered == 0) {
+            close(firstFailure ?: IllegalStateException("位置情報の購読を開始できませんでした"))
+            return@callbackFlow
         }
 
         awaitClose {
@@ -134,11 +176,17 @@ class AospLocationSource @Inject constructor(
         }
     }
 
+    /**
+     * Enabled providers only. A present-but-disabled FUSED_PROVIDER (device
+     * location OFF, or fused disabled by the OEM) must fall back to GPS /
+     * NETWORK instead of registering a stream that never emits.
+     */
     private fun selectProviders(manager: LocationManager): List<String> {
-        val all = manager.allProviders
+        val enabled = manager.getProviders(true).toSet()
         return when {
-            all.contains(LocationManager.FUSED_PROVIDER) -> listOf(LocationManager.FUSED_PROVIDER)
-            else -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter { it in all }
+            LocationManager.FUSED_PROVIDER in enabled -> listOf(LocationManager.FUSED_PROVIDER)
+            else -> listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { it in enabled }
         }
     }
 

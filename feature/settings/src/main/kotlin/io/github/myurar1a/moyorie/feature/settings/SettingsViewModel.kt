@@ -23,7 +23,9 @@ import io.github.myurar1a.moyorie.core.network.LatestCheckResult
 import io.github.myurar1a.moyorie.core.network.StationDbEtlClient
 import io.github.myurar1a.moyorie.core.privilege.PrivilegeExecutor
 import io.github.myurar1a.moyorie.core.updater.AppUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +47,7 @@ data class SettingsUiState(
     val updaterChannelName: String = "store",
     val isUpdatingDb: Boolean = false,
     val dbStatusMessage: String? = null,
+    val settingsStatusMessage: String? = null,
 )
 
 @HiltViewModel
@@ -70,6 +73,8 @@ class SettingsViewModel @Inject constructor(
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    private var refreshJob: Job? = null
+
     init {
         viewModelScope.launch {
             appSettingsDataStore.settings.collect { settings ->
@@ -89,9 +94,32 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        // Optimistic local update so switches/chips/sliders do not lag or
+        // revert while the DataStore write is in flight. All transforms
+        // used by the UI are set-value (idempotent), so applying the same
+        // transform again inside DataStore is safe.
+        val previous = _uiState.value.settings
+        _uiState.update { it.copy(settings = transform(it.settings)) }
         viewModelScope.launch {
-            appSettingsDataStore.update(transform)
+            try {
+                appSettingsDataStore.update(transform)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // e.g. undecodable stored settings: revert the optimistic
+                // value instead of silently diverging from disk.
+                _uiState.update {
+                    it.copy(
+                        settings = previous,
+                        settingsStatusMessage = "設定の保存に失敗しました: ${e.message}",
+                    )
+                }
+            }
         }
+    }
+
+    fun clearSettingsMessage() {
+        _uiState.update { it.copy(settingsStatusMessage = null) }
     }
 
     fun setDistanceMode(mode: DistanceMode) = updateSettings { it.copy(distanceMode = mode) }
@@ -115,15 +143,32 @@ class SettingsViewModel @Inject constructor(
      * Switching `includeExtra` from true -> false cleanly rebuilds from `out/main/json.zip`.
      */
     fun checkAndUpdateStationDb(forceIncludeExtra: Boolean? = null) {
+        // Re-entry guard: concurrent ETL runs would share the staging file.
+        if (_uiState.value.isUpdatingDb) return
+        _uiState.update { it.copy(isUpdatingDb = true, dbStatusMessage = "更新確認中...") }
         viewModelScope.launch {
             val targetExtra = forceIncludeExtra ?: _uiState.value.settings.includeExtraDataset
-            _uiState.update { it.copy(isUpdatingDb = true, dbStatusMessage = "更新確認中...") }
             runCatching {
                 withContext(Dispatchers.IO) {
                     val latest = etlClient.checkLatest(includeExtra = targetExtra)
+                    val currentMeta = _uiState.value.metadata
+                    // Skip the ZIP download + swap entirely when nothing
+                    // changed: either the ETag check says NotModified, or
+                    // the latest tags already match the installed metadata
+                    // (extra tag included). A forced extra on/off toggle
+                    // always rebuilds, since the dataset composition changes.
+                    val alreadyCurrent = forceIncludeExtra == null && currentMeta != null && when (latest) {
+                        LatestCheckResult.NotModified -> true
+                        is LatestCheckResult.Available ->
+                            latest.mainVersionTag == currentMeta.versionTag &&
+                                (!targetExtra || latest.extraVersionTag == currentMeta.extraVersionTag)
+                    }
+                    if (alreadyCurrent) {
+                        return@withContext currentMeta!!
+                    }
                     val versionTag = when (latest) {
                         is LatestCheckResult.Available -> latest.mainVersionTag
-                        LatestCheckResult.NotModified -> _uiState.value.metadata?.versionTag ?: "v20261225"
+                        LatestCheckResult.NotModified -> currentMeta?.versionTag ?: "v20261225"
                     }
                     val staging = File(context.cacheDir, StationDatabase.STAGING_DB_NAME)
                     val built = etlClient.downloadAndBuildStagingDb(
@@ -142,13 +187,13 @@ class SettingsViewModel @Inject constructor(
                             )
                         }
                     }
-                    built.metadata
+                    built.metadata.toDomain()
                 }
             }.onSuccess { meta ->
                 _uiState.update {
                     it.copy(
                         isUpdatingDb = false,
-                        metadata = meta.toDomain(),
+                        metadata = meta,
                         dbStatusMessage = "更新完了: ${meta.versionTag}（駅 ${meta.stationCount} / 拡張 ${meta.extraStationCount}）",
                     )
                 }
@@ -166,7 +211,19 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun refreshMetadataAndCounts() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            try {
+                refreshMetadataAndCountsInternal()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(settingsStatusMessage = "設定情報の読み込みに失敗しました: ${e.message}") }
+            }
+        }
+    }
+
+    private suspend fun refreshMetadataAndCountsInternal() {
             val (meta, archivedCount) = withContext(Dispatchers.IO) {
                 val (m, allIds) = stationDatabaseHolder.withReadLockSuspend { dao ->
                     dao.getMetadata()?.toDomain() to dao.getAllStations().map { it.stationId }.toSet()
@@ -182,6 +239,5 @@ class SettingsViewModel @Inject constructor(
                     canDrawOverlays = Settings.canDrawOverlays(context),
                 )
             }
-        }
     }
 }
