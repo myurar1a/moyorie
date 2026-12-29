@@ -1,0 +1,69 @@
+# 04. 地図・3段階オーバーレイ・通知/TTS/抑止・UI/UX設計（確定版）
+
+## 1. 地図レンダリング抽象化（`MapRenderer`）
+- `HomeViewModel` に `StateFlow<MapCameraState>`（緯度経度・ズーム・方位・追従モード）を保持し、Google Maps ↔ MapLibre 動的切替時もカメラ位置を無損失で引き継ぐ（`foss` では MapLibre のみ）。
+- **Android 17 ダークテーマ完全制御**：`android:forceDarkAllowed="false"` を指定し、システム側の強制反転を遮断。アプリの `isDarkTheme` 状態に応じて Google Maps（`MapColorScheme.DARK / LIGHT`）および MapLibre スタイルURLを即時同期する。
+
+### 1.1 MapLibre Native 強化・法的/規約配慮
+- **16KBページサイズ対応**：MapLibre Android 11.13.x 以降を採用。
+- **背景地図**：OSM互換無償ベクタータイル（OpenFreeMap等）をデフォルト採用（国土地理院タイルキャッシュに伴う測量法リスク回避）。`HttpRequestUtil.setOkHttpClient(...)` で固有 `User-Agent: Moyorie/<ver> (...)` を付与。設定でライト/ダーク別のカスタムスタイルURL差し替え可。
+- **レイヤー描画順（下→上）**：①ベース地図 → ②**自前鉄道路線レイヤー**（`line_polylines` 可視領域カリング＋`color_hex` データ駆動 `LineLayer`、`NULL` 時はライト `#546E7A` / ダーク `#90A4AE` フォールバック）→ ③ボロノイ領域・境界（最寄り駅セル微ハイライト：`memberStationIds` 判定）→ ④移動記録トラック（閲覧時）→ ⑤同心円レーダー → ⑥駅ピン（未アクセス / アクセス済 / 指定駅 / `showArchivedAccessedStations` ON時の削除済み過去アクセス駅グレーピン / `showExtraClosedStations` ON時の `extra` 未登録廃駅・廃線グレー破線風）。
+
+## 2. 3段階オーバーレイ＆Android 17 App Bubbles
+### 2.1 `OverlayLifecycleOwner` & テーマコンテキスト必須化
+- `TrackingForegroundService` 内で `LifecycleOwner` + `ViewModelStoreOwner` + `SavedStateRegistryOwner` を実装し、Windowアタッチ/画面点灯時は `RESUMED`、デタッチ時は `DESTROYED` へ遷移させる。
+- **重要（Attribute解決クラッシュ防止）**：`Service` コンテキストは Material テーマ属性を持たないため、オーバーレイの `ComposeView` および `MapView` の生成時は必ず **`ContextThemeWrapper(serviceContext, R.style.Theme_Moyorie)`** でラップしたコンテキストを使用する。
+
+### 2.2 通知バナーオーバーレイ（必須）
+- 最寄り駅変化・指定駅接近時に画面上部へ数秒フローティング表示（タップで即消去）。
+- 表示内容：代表路線名＋「ほかN路線」、駅名、**現在地から最寄り駅までの距離**、アクセス状態バッジ（※前駅からの距離は表示しない）。
+- **権限未許可時の厳密ルール**：`Settings.canDrawOverlays` が `false` の場合、標準の Heads-up Notification へ自動フォールバックさせない。通常通知とバナー機能は独立とし、「バナーのみ使用不可（利用ONまたはタップ時に権限を再要求）」とする。
+
+### 2.3 常駐ミニHUDオーバーレイ（任意ON/OFF）
+- ドラッグ移動（画面端スナップ＋相対比率保存）・半透明スライダー・折りたたみ（ピル表示 ⇄ 詳細HUD）に対応。
+- **座標クランプ計算**（オーバーレイ起動時・`onConfigurationChanged`・Fold展開/収納時・HUDサイズ変化時、`DeviceLocalState` の相対比率を使用）：
+  1. `WindowManager.currentWindowMetrics` の `bounds` と `WindowInsets.Type.systemBars() or displayCutout()` から安全矩形 `(safeLeft, safeTop, safeRight, safeBottom)` を算出。
+  2. `movableW = (safeRight - safeLeft - hudWidthPx).coerceAtLeast(0)`, `movableH = (safeBottom - safeTop - hudHeightPx).coerceAtLeast(0)`。
+  3. `targetX = if (state.miniHudAnchorEdge == START) safeLeft else (safeLeft + (movableW * state.miniHudPosXRatio).roundToInt())` を `safeLeft..(safeLeft + movableW)` でクランプ。`targetY = (safeTop + (movableH * state.miniHudPosYRatio).roundToInt())` を `safeTop..(safeTop + movableH)` でクランプ。
+  4. ドラッグ終了（`ACTION_UP`）および折りたたみ切替時にスナップ後比率を `DeviceLocalStateDataSource` へ非同期保存（`movable == 0` 時は `0f`）。
+- **タップ時展開（設定で選択）**：
+  1. 本体アプリ（またはマルチウィンドウ）起動。
+  2. オーバーレイWindow内ミニマップ展開：
+     - **軽量モード（推奨）**：純Compose `Canvas` ミニレーダー。
+     - **高精細モード**：MapLibre `MapLibreMapOptions.createFromAttributes(themedContext).textureMode(true)`。
+- **`MiniMapLifecycleBridge`（ライフサイクル完全ガード）**：
+  - 複数経路からの二重呼び出しや順序逆転による MapLibre ネイティブクラッシュを防ぐため、`ACTION_SCREEN_OFF` 受信は **`OverlayLifecycleOwner` の状態を `CREATED`（または `STARTED`）へ落とす** 処理に一元化する。
+  - `MiniMapLifecycleBridge` は現在の `Lifecycle.State` を追跡し、**必ず `onCreate(null) -> onStart() -> onResume()` / `onPause() -> onStop() -> onDestroy()` の単調かつ重複なし遷移のみ** を `MapView` へ転送する。
+  - `Service.onLowMemory()`（および適切な `onTrimMemory` レベル）は `mapView.onLowMemory()` へ転送する。
+  - 初期化直後の黒一瞬を隠すためテーマ色オーバーレイを重ね、`addOnDidFinishLoadingStyleListener` 完了後にフェードアウト＋レイヤー注入を行う。
+
+### 2.4 Android 17 App Bubbles 対応
+- `MainActivity` は `resizeableActivity="true"`, `launchMode="singleTop"`、画面向き固定なし。
+- App Bubbles 狭小時は高さコンパクト判定でボトムシート Peek 高さを縮め、地図領域を最優先確保。
+
+## 3. 通知・TTS・他アプリ起動中抑止
+- **通知チャネル分離**：`ch_tracking_ongoing`（常駐）、`ch_station_unaccessed`（未アクセス音/バイブ）、`ch_station_accessed`（既アクセス差別化）、`ch_target_alert`（指定駅接近）、`ch_system_alerts`（自動再開失敗・権限誘導等）。
+- **駅別再通知防止**：駅単位で `reNotifyCooldownMinutes`（デフォルト5分、カスタム可）の間は通知・バナー・TTSを抑止。
+- **TTS読み上げ**：読み仮名（`name_kana`）優先オプション、`USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` ＋ `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`。対象絞り込みは `docs/03` §2 に準拠。
+- **他アプリ起動中抑止（`ForegroundAppMonitor`）**：
+  - **`QUERY_ALL_PACKAGES` 不使用**。`<queries>` 限定宣言＋ユーザーによるパッケージ名手動追加に対応。
+  - 標準は `UsageStatsManager.queryEvents()` 追跡（`ACTION_SCREEN_OFF` でキャッシュ即リセット）。
+  - 抑止中は **通知音・バイブ・TTSのみを抑止** し、バナー・常駐通知テキスト・自動記録は継続。
+
+## 4. 画面・ナビゲーション設計
+Material 3 `NavigationSuiteScaffold` により、`Compact`（BottomNav）／`Medium・Expanded`（NavigationRail）を自動適応し、3タブそれぞれのバックスタックを維持。
+
+1. **① 探索タブ（`HomeScreen`）**：全面地図＋上部フローティングステータスカード＋3段階ボトムシート（大画面横長は左側常駐サイドパネル）。
+2. **② 記録タブ（`RecordsScreen`）**：全国達成率（`is_ekimemo_active == 1` のみ分母、削除済み過去アクセス駅・`extra` 廃駅は別枠）＋都道府県/路線別達成率＋駅検索・手動記録＋移動記録閲覧/地図描画/削除＋JSONバックアップ・汎用CSV移行。
+3. **③ 設定・データ管理タブ（`SettingsScreen`）**：測位/記録設定（`< 1000ms` 注記）、計算/抽出設定（精密計算ボロノイ注記）、地図/外観、通知/TTS（対象フィルタ含む）/オーバーレイ/抑止、駅DBオンライン更新、**高度な設定**（下記3項目）、`privileged`専用（特権設定・高度診断）、クレジット/ライセンス（**`CC BY-SA 4.0`**・出典：駅データ.jp / 【駅メモ！】駅の思い出 / 国土数値情報 / `extra` 利用時は `wikipedia - 日本の廃止鉄道路線`・免責：正確性非保証・生命安全用途禁止）。
+   - **「高度な設定」配下の3項目**：
+     1. `showArchivedAccessedStations`（既定 `false`）— **「駅メモの登録駅から削除された駅を地図に表示」**
+        - 説明：データ更新で駅メモの登録駅から削除された過去アクセス駅をグレーピンで参考表示します（判定・ボロノイ・通知・達成率の対象外）。
+        - 制御：`user.db` の `is_deleted = 0` のうち `station.db` に存在しない駅数が `0` 件のときはグレーアウト（操作不可）とし、該当件数（または「現在該当する駅はありません」）を表示。
+     2. `includeExtraDataset`（既定 `false`）— **「拡張廃駅データ（extra）を取り込む」**
+        - 説明：有志DBの `out/extra/`（Wikipedia由来の駅メモ未登録の廃駅・廃線）を追加ダウンロードします。データサイズが増えるため通常はOFFを推奨します。
+        - 制御：ON時に確認ダイアログを表示してオンライン取得・更新、OFF戻し時は `out/main/` のみに戻す確認を表示。
+     3. `showExtraClosedStations`（既定 `false`）— **「駅メモ未登録の廃駅・廃線を地図に表示」**
+        - 説明：拡張データに含まれる、駅メモではアクセスできない廃駅・廃線をグレー破線風で参考表示します（判定・ボロノイ・通知・達成率の対象外）。
+        - 制御：`includeExtraDataset == false` または `db_metadata.extra_station_count == 0` のときはグレーアウト（操作不可）。
+4. **初回段階的オンボーディング**：①位置情報(使用中)+通知 → ②常に許可（タイル開始用説明）→ ③Doze除外案内 → ④オーバーレイ権限（任意）。

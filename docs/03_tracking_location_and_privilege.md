@@ -1,0 +1,79 @@
+# 03. 測位・FGSライフサイクル・Android 17対応・特権基盤設計（確定版）
+
+## 1. `LocationSource` 抽象化（`play` / `foss` 差し替え）
+- **インターフェース（`:core:location`）**：`observeLocations(config: LocationStreamConfig): Flow<LocationFix>`, `getLastKnownLocation()`, `inspectAvailability()`。
+- **更新間隔・ジッター仕様**：
+  - `minIntervalMs` デフォルト `3000L` ms、最小距離 `minDistanceMeters` デフォルト `10f` m（`0f` から設定可）。
+  - UIからは **1秒未満（0.2秒 / 0.5秒等）も設定可** とし、**`< 1000L` 指定時のみUI上に「※多くのスマートフォンは内蔵GPSの仕様上、1秒（1Hz）が実測の上限となります（外付け高レートGNSS等向け）」と注記表示**する。
+  - OS要求の `minUpdateIntervalMillis` は `(minIntervalMs / 2).coerceAtLeast(100L)`。
+- **`AospLocationSource`（`foss` 標準）**：API 31+ 標準 `LocationManager.FUSED_PROVIDER` を優先。未サポート端末では `GPS_PROVIDER` + `NETWORK_PROVIDER` を調停統合。
+- **`PlayFusedLocationSource`（`play` 専用）**：`FusedLocationProviderClient`（`PRIORITY_HIGH_ACCURACY`）。GMS無効環境では `AospLocationSource` へフォールバック。
+
+## 2. `TrackingForegroundService` 状態マシン＆ライフサイクル
+- **マニフェスト宣言＆FGSタイプ方針**：
+  - **基本方針**：Google Play 審査リスク回避（`mediaPlayback` 過剰宣言防止）および Android 15+ `BOOT_COMPLETED` 制限回避のため、Android 17 実機で **`location` 単独の FGS（WIU保持時）で TTS が正常再生できるか事前検証し、問題なければ `android:foregroundServiceType="location"` 単独** とする。
+  - **フォールバック方針（OEM/OS検証で `mediaPlayback` 併記が必須と判明した場合のみ）**：
+    - マニフェスト宣言を `location|mediaPlayback` とし、`ServiceCompat.startForeground()` へ渡すフラグを `StartTrigger` で動的切替する。
+    - 通常起動（`USER_ACTIVITY` / `QUICK_TILE`）：`FOREGROUND_SERVICE_TYPE_LOCATION or FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK`。
+    - **`BOOT_COMPLETED` 起動**：Android 15+ の全面禁止クラッシュ回避のため **`FOREGROUND_SERVICE_TYPE_LOCATION` のみ** を渡し、`isAudioHardeningRestricted = true` とする。ユーザーが `MainActivity` を開いた際（`ACTION_REFRESH_FOREGROUND_CAPABILITY` 受信時）に `LOCATION or MEDIA_PLAYBACK` へ昇格させ、`isAudioHardeningRestricted = false` に解除する。
+- **Single Source of Truth**：測位・最寄り駅判定・自動塗りつぶし・通知・オーバーレイ・TTSをServiceが一元管理し、UIは `StateFlow<TrackingState>`（`Stopped` / `Running` / `Paused`）を購読する。
+- **一時停止（Pause）の振る舞い**：`stopForeground()` は呼ばず、`LocationSource` Flow購読のみ停止して常駐通知を「一時停止中（再開 / 終了ボタン付き）」へ更新する（WIU・前回駅記憶・クールダウン・接近ヒステリシス状態を維持）。
+- **判定と記録のフィルタ分離**：最寄り駅判定・通知・自動塗りつぶしはデフォルトでGPSジャンプ（ワープ）を除外せず全採用。移動記録（`track_points`）は独立間引き・精度しきい値フィルタを適用。
+- **指定駅接近アラート「進入エッジ発火」＆ヒステリシス**：
+  - Serviceメモリ上に `ConcurrentHashMap<String, TargetStationAlertState>`（`isInside: Boolean`, `lastTriggeredAtMs: Long`）を保持（Stop時・対象駅削除・半径変更時に該当エントリリセット）。
+  - **進入（発火）条件**：`alertEnabled == true` かつ `!isInside` かつ `distanceMeters <= effectiveRadiusMeters` かつ `now - lastTriggeredAtMs >= 60_000L`（`TARGET_ALERT_MIN_COOLDOWN_MS`）。発火時に `isInside = true`, `lastTriggeredAtMs = now`。
+  - **離脱（再武装）条件**：`rearmRadiusMeters = max(effectiveRadiusMeters * 1.25f, effectiveRadiusMeters + 100f)` とし、`isInside && distanceMeters >= rearmRadiusMeters` で `isInside = false` へ戻す。
+- **TTS読み上げ対象フィルタ判定**：
+  - `ttsEnabled == false` または `isAudioHardeningRestricted == true` または他アプリ抑止中 → 読み上げない。
+  - 指定駅接近アラート発火時：`ttsAlwaysReadTargetAlert == true` または `ttsTargetFilter == TARGET_ONLY` なら読み上げる。
+  - 最寄り駅更新時（クールダウン外）：`ALL` → 読む / `UNACCESSED_ONLY` → 未アクセス時のみ読む / `TARGET_ONLY` → 読まない。
+
+## 3. Android 17（API 37）対応・Quick Settings Tile・Doze対策
+- **Quick Settings Tile（`TrackingTileService`）**：
+  - `Running` / `Paused` 時は即 Pause / Resume トグル。
+  - `Stopped` からの新規開始時は `ACCESS_FINE_LOCATION` ＋ `ACCESS_BACKGROUND_LOCATION` を必須チェック。未許可時は勝手に `MainActivity` を起動せず、権限設定誘導通知（`POST_NOTIFICATIONS` 未許可時はTileの `subtitle` / `showDialog()` 等で代替案内）を出して終了。
+- **Background Audio Hardening 対策**：`BOOT_COMPLETED` 起動時は `isAudioHardeningRestricted = true` としてTTSを安全スキップし、`MainActivity` 前面復帰時に解除する。
+- **Doze除外案内**：初回オンボーディングおよび設定画面で `PowerManager.isIgnoringBatteryOptimizations` を確認し誘導。
+
+## 4. `privileged` 特権実行基盤（`:impl:privilege-privileged`）
+`standard` フレーバーでは `NoOpPrivilegeExecutor` のみがリンクされ、Root/Shizuku関連コード・権限・コンポーネントは一切含まれない。
+
+### 4.1 バックエンド構成と判定ルール
+- 設定で **「自動（Root優先） / Rootのみ / Shizukuのみ / 使用しない」** を選択可能。
+- **Root判定（Magisk / KernelSU / APatch 対応）**：`/system/bin/su` 等のファイル存在チェックは禁止し、`com.github.topjohnwu.libsu:core` の `Shell.getShell()` で実際に `id`（`uid=0`）を実行して判定（`SHIZUKU_ONLY` / `DISABLED` 時は呼ばない）。
+- **Shizuku統合**：`Shizuku.bindUserService` + AIDL（`IShizukuShellService`）を使用し、許可された定数 Action ID のみ実行。
+
+### 4.2 特権コマンド・Root限定機能・電源/例外ガード
+| 機能 / アクション | 実行コマンド・手法 | Root | Shizuku | フォールバック・安全規則 |
+| :--- | :--- | :---: | :---: | :--- |
+| **BG・スタンバイ解除** | `cmd appops set <pkg> RUN_ANY_IN_BACKGROUND / RUN_IN_BACKGROUND allow`, `am set-standby-bucket <pkg> active` | ◎ | ○ | 失敗時はUIに項目別表示 |
+| **特殊権限付与** | `cmd appops set <pkg> GET_USAGE_STATS / SYSTEM_ALERT_WINDOW allow` | ◎ | ○ | 各標準システム設定画面へ誘導 |
+| **位置情報権限補助** | `pm grant <pkg> ACCESS_FINE_LOCATION / COARSE / BACKGROUND` | ◎ | ○ | 標準権限ダイアログ/設定へ誘導 |
+| **Dozeホワイトリスト** | `dumpsys deviceidle whitelist +<pkg>` | ◎ | △ | 標準Doze除外ダイアログへ誘導 |
+| **BG測位スロットル除外** | `location_background_throttle_package_whitelist` を読込し既存値を壊さず `<pkg>` 安全追記 | ◎ | △ | 既存値を上書き破壊しない |
+| **Wi-Fiスキャン制限解除** | `settings put global wifi_scan_throttle_enabled 0`（任意独立トグル） | ◎ | △ | 開発者向けオプション案内 |
+| **静止時スロットル解除** | `settings put global location_enable_stationary_throttle 0`（任意独立トグル） | ◎ | △ | 非対応時は結果通知のみ |
+| **再起動後自動再開** | `BootCompletedReceiver` (`BOOT_COMPLETED` のみ) | ◎ | ✕ | 下記 §4.3 参照 |
+| **システム測位設定最適化** | `wifi_scan_always_enabled 1` / `ble_scan_always_enabled 1` | ◎ | ✕ | 位置情報スキャン設定画面へ誘導 |
+| **LMKDプロセス保護** | `/proc/<pid>/oom_score_adj` へ `-500` 書込＋読戻検証 | ◎ | ✕ | 下記 §4.4 参照 |
+| **遅延ゼロ他アプリ監視** | 専用独立シェルで `dumpsys activity activities` 250ms監視 | ◎ | ✕ | 下記 §4.5 参照 |
+| **高度測位診断表示** | GNSS捕捉数・CN0・Doze・Bucket・`oom_score_adj`・スキャン状態一覧 | ◎ | ○ | 権限不足項目は `N/A` 表示 |
+
+### 4.3 `BootCompletedReceiver` 例外ガード仕様
+- `LOCKED_BOOT_COMPLETED` は不使用（暗号化領域の DataStore / Room が未解除のため）。
+- `onReceive()` 内は **`goAsync()` ＋ `withTimeout(8_000L)`** でラップし、ANR（10秒制限）を防止。
+- 起動前チェック順序：①`autoStartOnBoot == true` かつ Root 利用可能設定 → ②`ACCESS_FINE_LOCATION`＋`ACCESS_BACKGROUND_LOCATION` 付与済み → ③`libsu` Root確認。
+- **`try-catch` 二重化**：`BootCompletedReceiver` の `ContextCompat.startForegroundService()` と `TrackingForegroundService.onStartCommand()` 内の `ServiceCompat.startForeground()` の双方で `ForegroundServiceStartNotAllowedException` / `SecurityException` / `IllegalStateException` を捕捉。失敗時はクラッシュさせず `ch_system_alerts` へ通知して終了（Service側は `stopSelf()`）。
+
+### 4.4 `oom_score_adj` 再適用・検証・安全復元
+- 書込目標値は `-500`（システム領域 `-1000`〜`-800` は指定禁止）。
+- **適用・再適用タイミング**：①`Running` 遷移直後 → ②`Paused` ⇄ `Running` 切替時 → ③`MainActivity.onStop()` 時 → ④画面点灯かつ `Running` 中のみ5分おきに確認・再書込。
+- 書込後に読戻検証して診断UIへ反映（失敗時は通常FGS優先度で継続）。
+- **`onDestroy()` 復元ガード**：起動時に取得していた初期値が **`> 0` の場合のみ** 初期値へ書き戻す。初期値が `<= 0` だった場合は `stopForeground()` 後の OS（`OomAdjuster`）再計算に委ねる（プロセス優先度 `0` 張り付き防止）。
+
+### 4.5 遅延ゼロ他アプリ監視（電源制御＆障害分離）
+- **稼働条件**：`TrackingState == Running` かつ `PowerManager.isInteractive == true` かつ `suppressWhenTargetAppForeground == true` のみ稼働。`ACTION_SCREEN_OFF` 受信で即停止＆キャッシュリセット、`ACTION_SCREEN_ON` で再開。
+- **シェル分離**：`libsu` 共有メインシェル競合を防ぐため、監視専用の独立シェルインスタンスを使用。
+- **障害判定と遷移中空結果の分離**：
+  - 異常（シェル切断・非0終了コード・1,000msタイムアウト・完全空出力）：**3回連続** で指数バックオフ再接続を最大2回試行し、復旧不可ならセッション中 `UsageStatsManager` へ自動フォールバック。
+  - コマンド成功だが `mResumedActivity` が `null`：画面遷移中の一瞬はエラー加算せず「対象外アプリ（抑止解除）」として扱い、**20回連続（5秒間）ずっと取得不能** な場合のみOS仕様変更とみなしてフォールバックし、診断UIへ理由表示。
