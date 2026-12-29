@@ -20,6 +20,24 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            listOf(
+                "moyorie.runSeedTool",
+                "moyorie.runExtraVerify",
+                "moyorie.seedOutputPath",
+                "moyorie.seedVersionTag",
+                "moyorie.mainZipPath",
+                "moyorie.extraZipPath",
+                "moyorie.companyCsvPath",
+            ).forEach { key ->
+                providers.systemProperty(key).orNull?.let { value ->
+                    test.systemProperty(key, value)
+                }
+            }
+            test.testLogging {
+                showStandardStreams = true
+            }
+        }
     }
 }
 
