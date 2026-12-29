@@ -31,13 +31,7 @@ class AppSettingsDataStore(
     }
 
     val settings: Flow<AppSettings> = dataStore.data.map { prefs ->
-        val raw = prefs[KEY_SETTINGS_JSON]
-        if (raw.isNullOrBlank()) {
-            AppSettings()
-        } else {
-            runCatching { json.decodeFromString(AppSettings.serializer(), raw) }
-                .getOrDefault(AppSettings())
-        }
+        decodeAndMigrate(prefs[KEY_SETTINGS_JSON])
     }
 
     suspend fun get(): AppSettings = settings.first()
@@ -51,11 +45,20 @@ class AppSettingsDataStore(
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
-            val current = prefs[KEY_SETTINGS_JSON]
-                ?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull() }
-                ?: AppSettings()
+            val current = decodeAndMigrate(prefs[KEY_SETTINGS_JSON])
             prefs[KEY_SETTINGS_JSON] = json.encodeToString(AppSettings.serializer(), transform(current))
+        }
+    }
+
+    private fun decodeAndMigrate(raw: String?): AppSettings {
+        if (raw.isNullOrBlank()) return AppSettings()
+        val decoded = runCatching { json.decodeFromString(AppSettings.serializer(), raw) }
+            .getOrDefault(AppSettings())
+        // Migrate legacy bright positron dark URL to genuine OpenFreeMap dark style.
+        return if (decoded.darkStyleUrl == AppSettings.LEGACY_BUGGY_DARK_STYLE_URL) {
+            decoded.copy(darkStyleUrl = AppSettings.DEFAULT_DARK_STYLE_URL)
+        } else {
+            decoded
         }
     }
 

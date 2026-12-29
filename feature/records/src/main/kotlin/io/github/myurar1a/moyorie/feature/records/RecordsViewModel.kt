@@ -12,8 +12,10 @@ import io.github.myurar1a.moyorie.core.database.backup.CsvResolutionResult
 import io.github.myurar1a.moyorie.core.database.backup.CsvStationImporter
 import io.github.myurar1a.moyorie.core.database.station.StationDatabaseHolder
 import io.github.myurar1a.moyorie.core.database.station.toDomain
+import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.database.user.TrackLogMaintenanceManager
 import io.github.myurar1a.moyorie.core.database.user.UserDao
+import io.github.myurar1a.moyorie.core.engine.SimpleApproxDistanceCalculator
 import io.github.myurar1a.moyorie.core.engine.StationSearchNormalizer
 import io.github.myurar1a.moyorie.core.engine.StationSearchResult
 import io.github.myurar1a.moyorie.core.model.AccessSource
@@ -32,7 +34,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+enum class RecordsTab(val index: Int, val label: String) {
+    ACCESS_HISTORY(0, "アクセス履歴"),
+    TRACK_LOGS(1, "移動記録"),
+    ACHIEVEMENT(2, "達成率"),
+    SEARCH_AND_MANAGE(3, "検索・管理"),
+}
+
+data class TrackSessionSummary(
+    val sessionId: String,
+    val startAtMs: Long,
+    val endAtMs: Long,
+    val pointCount: Int,
+    val estimatedDistanceMeters: Double,
+)
+
 data class RecordsUiState(
+    val defaultTab: RecordsTab = RecordsTab.ACCESS_HISTORY,
+    val accessHistory: List<StationAccessEntity> = emptyList(),
+    val trackSessions: List<TrackSessionSummary> = emptyList(),
     val summary: AchievementSummary = AchievementSummary(0, 0, 0, 0, emptyList(), emptyList()),
     val searchQuery: String = "",
     val searchResults: List<StationSearchResult> = emptyList(),
@@ -61,8 +81,6 @@ class RecordsViewModel @Inject constructor(
     val uiState: StateFlow<RecordsUiState> = _uiState.asStateFlow()
 
     private var cachedStations: List<Station> = emptyList()
-    private var cachedLines: List<Line> = emptyList()
-    private var cachedStationLines: List<StationLine> = emptyList()
     private var cachedLineTargetsByStationId: Map<String, List<LineSearchTarget>> = emptyMap()
 
     init {
@@ -83,9 +101,34 @@ class RecordsViewModel @Inject constructor(
                         dao.getAllStationLines().map { it.toDomain() },
                     )
                 }
-                val accessed = userDao.getAllActiveAccesses().map { it.stationId }.toSet()
+                val activeAccesses = userDao.getAllActiveAccesses()
+                val accessed = activeAccesses.map { it.stationId }.toSet()
                 val targets = userDao.getAllActiveTargets().filter { it.alertEnabled == 1 }.map { it.stationId }.toSet()
-                val trackCount = userDao.countTrackPoints()
+                val allPoints = userDao.getAllTrackPoints()
+                val sessions = allPoints
+                    .groupBy { it.sessionId }
+                    .map { (sid, pts) ->
+                        val sorted = pts.sortedBy { it.recordedAt }
+                        var dist = 0.0
+                        for (i in 1 until sorted.size) {
+                            dist += SimpleApproxDistanceCalculator.distanceMeters(
+                                sorted[i - 1].lat,
+                                sorted[i - 1].lng,
+                                sorted[i].lat,
+                                sorted[i].lng,
+                            )
+                        }
+                        TrackSessionSummary(
+                            sessionId = sid,
+                            startAtMs = sorted.first().recordedAt,
+                            endAtMs = sorted.last().recordedAt,
+                            pointCount = sorted.size,
+                            estimatedDistanceMeters = dist,
+                        )
+                    }
+                    .sortedByDescending { it.endAtMs }
+
+                val trackCount = allPoints.size
                 val trackBytes = trackLogMaintenanceManager.estimateUsedBytes()
                 val summary = AchievementCalculator.compute(stations, lines, sl, accessed)
                 val lineById = lines.associateBy { it.lineId }
@@ -94,14 +137,14 @@ class RecordsViewModel @Inject constructor(
                         lineById[entry.lineId]?.let { ln -> LineSearchTarget(ln.lineId, ln.name, ln.nameKana) }
                     }
                 }
-                LoadedRecords(stations, lines, sl, lineMap, accessed, targets, trackCount, trackBytes, summary)
+                LoadedRecords(stations, lineMap, activeAccesses, sessions, accessed, targets, trackCount, trackBytes, summary)
             }
             cachedStations = loaded.stations
-            cachedLines = loaded.lines
-            cachedStationLines = loaded.stationLines
             cachedLineTargetsByStationId = loaded.lineMap
             _uiState.update {
                 it.copy(
+                    accessHistory = loaded.accessHistory,
+                    trackSessions = loaded.trackSessions,
                     summary = loaded.summary,
                     accessedStationIds = loaded.accessed,
                     targetStationIds = loaded.targets,
@@ -125,6 +168,15 @@ class RecordsViewModel @Inject constructor(
             currentLng = fix?.lng,
         ).take(60)
         _uiState.update { it.copy(searchQuery = query, searchResults = results) }
+    }
+
+    fun deleteAccess(stationId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                userDao.softDeleteAccess(stationId, System.currentTimeMillis())
+            }
+            reloadAll()
+        }
     }
 
     fun toggleManualAccess(station: Station) {
@@ -173,12 +225,27 @@ class RecordsViewModel @Inject constructor(
         }
     }
 
-    fun loadTrackPoints(onLoaded: (List<GeoPoint>) -> Unit) {
+    fun loadTrackPointsForSession(sessionId: String?, onLoaded: (List<GeoPoint>) -> Unit) {
         viewModelScope.launch {
             val pts = withContext(Dispatchers.IO) {
-                userDao.getAllTrackPoints().map { GeoPoint(it.lat, it.lng) }
+                val rows = if (sessionId != null) {
+                    userDao.getTrackPointsForSession(sessionId)
+                } else {
+                    userDao.getAllTrackPoints()
+                }
+                rows.map { GeoPoint(it.lat, it.lng) }
             }
             onLoaded(pts)
+        }
+    }
+
+    fun deleteTrackSession(sessionId: String) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                userDao.deleteTrackSession(sessionId)
+            }
+            _uiState.update { it.copy(message = "移動セッションを削除しました（${deleted}点）") }
+            reloadAll()
         }
     }
 
@@ -191,7 +258,7 @@ class RecordsViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     isVacuumRunning = false,
-                    message = "移動記録を ${result.deletedRows} 件削除しました（VACUUM実行: ${result.vacuumExecuted}）",
+                    message = "移動記録を ${result.deletedRows} 件削除しました",
                 )
             }
             reloadAll()
@@ -216,7 +283,7 @@ class RecordsViewModel @Inject constructor(
                     backupManager.restoreJson(rawJson, mode, System.currentTimeMillis())
                 }
             }.onSuccess {
-                _uiState.update { it.copy(message = "バックアップを復元しました（${mode.name}）") }
+                _uiState.update { it.copy(message = "バックアップを復元しました") }
                 reloadAll()
             }.onFailure { err ->
                 _uiState.update { it.copy(message = "復元失敗: ${err.message}") }
@@ -267,9 +334,9 @@ class RecordsViewModel @Inject constructor(
 
     private data class LoadedRecords(
         val stations: List<Station>,
-        val lines: List<Line>,
-        val stationLines: List<StationLine>,
         val lineMap: Map<String, List<LineSearchTarget>>,
+        val accessHistory: List<StationAccessEntity>,
+        val trackSessions: List<TrackSessionSummary>,
         val accessed: Set<String>,
         val targets: Set<String>,
         val trackCount: Int,

@@ -139,7 +139,7 @@ class TrackingForegroundService : Service() {
             ACTION_REFRESH_FOREGROUND_CAPABILITY -> refreshForegroundCapability()
             ACTION_SPEAK_TEST -> {
                 val text = intent.getStringExtra(EXTRA_TEST_UTTERANCE)
-                    ?: "モヨリーの音声テストです。位置情報フォアグラウンドサービスから再生しています。"
+                    ?: "moyorie の音声テストです。位置情報フォアグラウンドサービスから再生しています。"
                 if (!isAudioHardeningRestricted) {
                     ttsController.speak(text, currentSettings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = text) }
@@ -373,44 +373,43 @@ class TrackingForegroundService : Service() {
             )
         }
 
-        val stationChanged = station.stationId != lastNearestStationId
-        if (stationChanged) {
-            lastNearestStationId = station.stationId
-            if (cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)) {
-                cooldownTracker.recordNotified(station.stationId, nowMs)
-                TrackingNotifications.postStationNotification(
-                    context = this,
+        // Re-notify logic: evaluate per-station cooldown even when staying at the same station
+        // (0 min = notify on every fix; >0 min = re-notify once cooldown has elapsed).
+        lastNearestStationId = station.stationId
+        if (cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)) {
+            cooldownTracker.recordNotified(station.stationId, nowMs)
+            TrackingNotifications.postStationNotification(
+                context = this,
+                nearest = nearest,
+                isAccessed = isAccessed,
+                distinctAccessNotification = settings.distinctAccessNotification,
+                silent = suppressed,
+            )
+            if (settings.bannerOverlayEnabled) {
+                overlayController.showBanner(
+                    serviceContext = this,
                     nearest = nearest,
                     isAccessed = isAccessed,
-                    distinctAccessNotification = settings.distinctAccessNotification,
-                    silent = suppressed,
+                    isTargetAlert = false,
+                    durationSec = settings.bannerDurationSec,
                 )
-                if (settings.bannerOverlayEnabled) {
-                    overlayController.showBanner(
-                        serviceContext = this,
-                        nearest = nearest,
-                        isAccessed = isAccessed,
-                        isTargetAlert = false,
-                        durationSec = settings.bannerDurationSec,
-                    )
-                }
-                if (TtsSpeechPolicy.shouldSpeakNearestStation(
-                        settings = settings,
-                        isAccessed = isAccessed,
-                        isAudioHardeningRestricted = isAudioHardeningRestricted,
-                        isSuppressedByForegroundApp = suppressed,
-                    )
-                ) {
-                    val utterance = TtsSpeechPolicy.formatStationUtterance(
-                        stationName = station.name,
-                        stationKana = station.nameKana,
-                        preferKana = settings.ttsPreferKana,
-                        isTargetAlert = false,
-                        distanceMeters = nearest.distanceMeters,
-                    )
-                    ttsController.speak(utterance, settings.ttsSpeechRate)
-                    trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
-                }
+            }
+            if (TtsSpeechPolicy.shouldSpeakNearestStation(
+                    settings = settings,
+                    isAccessed = isAccessed,
+                    isAudioHardeningRestricted = isAudioHardeningRestricted,
+                    isSuppressedByForegroundApp = suppressed,
+                )
+            ) {
+                val utterance = TtsSpeechPolicy.formatStationUtterance(
+                    stationName = station.name,
+                    stationKana = station.nameKana,
+                    preferKana = settings.ttsPreferKana,
+                    isTargetAlert = false,
+                    distanceMeters = nearest.distanceMeters,
+                )
+                ttsController.speak(utterance, settings.ttsSpeechRate)
+                trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
             }
         }
 

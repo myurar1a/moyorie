@@ -14,8 +14,6 @@ import kotlin.math.sin
 object MapGeoJsonBuilder {
     const val EMPTY_COLLECTION = """{"type":"FeatureCollection","features":[]}"""
 
-    private val RADAR_RADII_METERS = doubleArrayOf(500.0, 1_000.0, 2_000.0)
-
     fun resolveLineColor(colorHex: String?, isDarkTheme: Boolean, isExtra: Boolean): String {
         if (isExtra) return if (isDarkTheme) "#78909C" else "#90A4AE"
         if (!colorHex.isNullOrBlank()) return colorHex
@@ -46,9 +44,16 @@ object MapGeoJsonBuilder {
         }
     }
 
+    /**
+     * Highlights Voronoi cells by role:
+     * - `"selected"`: user-tapped station (cyan/teal)
+     * - `"nearest"`: real GPS nearest station (amber/orange)
+     * - `"none"`: normal unhighlighted cell
+     */
     fun buildVoronoiGeoJson(
         cells: List<VoronoiCell>,
         nearestStationId: String?,
+        selectedStationId: String? = null,
     ): String {
         if (cells.isEmpty()) return EMPTY_COLLECTION
         return buildString {
@@ -58,13 +63,18 @@ object MapGeoJsonBuilder {
                 if (cell.polygon.size < 3) continue
                 if (!first) append(',')
                 first = false
-                val isNearest = nearestStationId != null && nearestStationId in cell.seed.memberStationIds
+                val role = when {
+                    selectedStationId != null && selectedStationId in cell.seed.memberStationIds -> "selected"
+                    nearestStationId != null && nearestStationId in cell.seed.memberStationIds -> "nearest"
+                    else -> "none"
+                }
+                val isNearest = role == "nearest"
                 val closed = if (cell.polygon.first() == cell.polygon.last()) {
                     cell.polygon
                 } else {
                     cell.polygon + cell.polygon.first()
                 }
-                append("""{"type":"Feature","properties":{"clusterId":${cell.seed.clusterId},"isNearest":$isNearest},"geometry":{"type":"Polygon","coordinates":[[""")
+                append("""{"type":"Feature","properties":{"clusterId":${cell.seed.clusterId},"role":"$role","isNearest":$isNearest},"geometry":{"type":"Polygon","coordinates":[[""")
                 appendCoords(closed)
                 append("]]}}")
             }
@@ -81,11 +91,23 @@ object MapGeoJsonBuilder {
         }
     }
 
-    fun buildRadarCirclesGeoJson(center: GeoPoint?): String {
+    /** Generates `[1..count] * intervalMeters` concentric geodesic circles around [center]. */
+    fun buildDistanceCircleRadii(intervalMeters: Int, count: Int): List<Double> {
+        val safeInterval = intervalMeters.coerceAtLeast(100)
+        val safeCount = count.coerceIn(1, 10)
+        return (1..safeCount).map { it * safeInterval.toDouble() }
+    }
+
+    fun buildDistanceCirclesGeoJson(
+        center: GeoPoint?,
+        intervalMeters: Int,
+        count: Int,
+    ): String {
         if (center == null) return EMPTY_COLLECTION
+        val radii = buildDistanceCircleRadii(intervalMeters, count)
         return buildString {
             append("""{"type":"FeatureCollection","features":[""")
-            RADAR_RADII_METERS.forEachIndexed { idx, radiusM ->
+            radii.forEachIndexed { idx, radiusM ->
                 if (idx > 0) append(',')
                 val ring = circleRing(center, radiusM, steps = 48)
                 append("""{"type":"Feature","properties":{"radiusM":$radiusM},"geometry":{"type":"LineString","coordinates":[""")
@@ -96,15 +118,33 @@ object MapGeoJsonBuilder {
         }
     }
 
+    fun buildUserLocationAccuracyGeoJson(user: UserLocationMarker?): String {
+        if (user == null || user.accuracyMeters <= 0f || !user.accuracyMeters.isFinite()) {
+            return EMPTY_COLLECTION
+        }
+        val ring = circleRing(user.point, user.accuracyMeters.toDouble(), steps = 36)
+        return buildString {
+            append("""{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[""")
+            appendCoords(ring)
+            append("]]}}]}")
+        }
+    }
+
+    fun buildUserLocationDotGeoJson(user: UserLocationMarker?): String {
+        if (user == null) return EMPTY_COLLECTION
+        return """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[${user.point.lng},${user.point.lat}]}}]}"""
+    }
+
     fun buildPinsGeoJson(pins: List<MapStationPin>, isDarkTheme: Boolean): String {
         if (pins.isEmpty()) return EMPTY_COLLECTION
         return buildString {
             append("""{"type":"FeatureCollection","features":[""")
             pins.forEachIndexed { idx, pin ->
                 if (idx > 0) append(',')
-                val color = pinColor(pin.kind, pin.isNearest, isDarkTheme)
+                val color = pinColor(pin.kind, pin.isNearest, pin.isSelected, isDarkTheme)
                 val stroke = if (pin.kind == StationPinKind.EXTRA_CLOSED) "#607D8B" else "#FFFFFF"
                 val radius = when {
+                    pin.isSelected -> 9.0
                     pin.isNearest -> 8.0
                     pin.kind == StationPinKind.TARGET -> 7.0
                     pin.kind == StationPinKind.EXTRA_CLOSED || pin.kind == StationPinKind.ARCHIVED_ACCESSED -> 4.5
@@ -118,7 +158,13 @@ object MapGeoJsonBuilder {
         }
     }
 
-    fun pinColor(kind: StationPinKind, isNearest: Boolean, isDarkTheme: Boolean): String = when {
+    fun pinColor(
+        kind: StationPinKind,
+        isNearest: Boolean,
+        isSelected: Boolean,
+        isDarkTheme: Boolean,
+    ): String = when {
+        isSelected -> "#00ACC1"
         isNearest -> "#FF6F00"
         kind == StationPinKind.TARGET -> "#D32F2F"
         kind == StationPinKind.ACCESSED -> "#2E7D32"
@@ -128,7 +174,7 @@ object MapGeoJsonBuilder {
     }
 
     /**
-     * Resolves all station IDs belonging to the tapped pin/Voronoi cluster using `memberStationIds`.
+     * Resolves tapped station pin(s). Returns `null` when user taps empty map space far from any pin.
      */
     fun resolveTappedCluster(
         tapLat: Double,
@@ -141,21 +187,11 @@ object MapGeoJsonBuilder {
             .map { it to SimpleApproxDistanceCalculator.distanceMeters(tapLat, tapLng, it.lat, it.lng) }
             .filter { it.second <= maxTapDistanceMeters }
             .minByOrNull { it.second }
-            ?.first
+            ?.first ?: return null
 
-        if (nearestPin != null) {
-            val cell = voronoiCells.firstOrNull { nearestPin.stationId in it.seed.memberStationIds }
-            val ids = cell?.seed?.memberStationIds?.toList() ?: listOf(nearestPin.stationId)
-            return MapClusterSelection(ids, nearestPin.lat, nearestPin.lng)
-        }
-
-        val nearestCell = voronoiCells
-            .map { it to SimpleApproxDistanceCalculator.distanceMeters(tapLat, tapLng, it.seed.lat, it.seed.lng) }
-            .minByOrNull { it.second }
-            ?.first
-        return nearestCell?.let {
-            MapClusterSelection(it.seed.memberStationIds.toList(), it.seed.lat, it.seed.lng)
-        }
+        val cell = voronoiCells.firstOrNull { nearestPin.stationId in it.seed.memberStationIds }
+        val ids = cell?.seed?.memberStationIds?.toList() ?: listOf(nearestPin.stationId)
+        return MapClusterSelection(ids, nearestPin.lat, nearestPin.lng)
     }
 
     private fun circleRing(center: GeoPoint, radiusMeters: Double, steps: Int): List<GeoPoint> {

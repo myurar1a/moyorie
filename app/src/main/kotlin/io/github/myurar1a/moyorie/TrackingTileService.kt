@@ -54,7 +54,7 @@ class TrackingTileService : TileService() {
     }
 
     private fun notifyMissingPermissions() {
-        val message = "タイルから測位を開始するには、位置情報（正確な位置＋常に許可）が必要です。モヨリーを開いて権限を設定してください。"
+        val message = "タイルから測位を開始するには、位置情報（正確な位置＋常に許可）が必要です。moyorie を開いて権限を設定してください。"
         if (TrackingNotifications.canPostNotifications(this)) {
             TrackingNotifications.postSystemAlert(this, "測位権限が不足しています", message)
         } else {
@@ -81,17 +81,17 @@ class TrackingTileService : TileService() {
         when (snapshot.trackingState) {
             TrackingState.Running -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.label = "モヨリー"
+                tile.label = "moyorie"
                 tile.subtitle = snapshot.nearestStation?.station?.name ?: "測位中"
             }
             TrackingState.Paused -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "モヨリー"
+                tile.label = "moyorie"
                 tile.subtitle = "一時停止中"
             }
             TrackingState.Stopped -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "モヨリー"
+                tile.label = "moyorie"
                 tile.subtitle = "停止中"
             }
         }

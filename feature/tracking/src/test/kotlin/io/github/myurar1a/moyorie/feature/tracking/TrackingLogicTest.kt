@@ -63,6 +63,8 @@ class TrackingLogicTest {
         assertFalse(tracker.shouldNotify("1", 10_000L + 4 * 60_000L, cooldownMinutes = 5))
         assertTrue(tracker.shouldNotify("1", 10_000L + 5 * 60_000L, cooldownMinutes = 5))
         assertTrue(tracker.shouldNotify("2", 10_000L, cooldownMinutes = 5))
+        // cooldownMinutes = 0 always re-notifies even immediately on the same station
+        assertTrue(tracker.shouldNotify("1", 10_001L, cooldownMinutes = 0))
         tracker.reset()
         assertTrue(tracker.shouldNotify("1", 11_000L, cooldownMinutes = 5))
     }

@@ -96,7 +96,9 @@ data class AppSettings(
     val darkStyleUrl: String = DEFAULT_DARK_STYLE_URL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val showVoronoi: Boolean = true,
-    val showRadarCircles: Boolean = true,
+    val showRadarCircles: Boolean = false,
+    val distanceCircleIntervalMeters: Int = 500,
+    val distanceCircleCount: Int = 3,
     val showLinePolylines: Boolean = true,
     // Notifications, TTS, overlay
     val reNotifyCooldownMinutes: Int = 5,
@@ -129,9 +131,14 @@ data class AppSettings(
         const val MIN_INTERVAL_FLOOR_MS = 200L
         const val MIN_INTERVAL_CEIL_MS = 300_000L
         const val DEFAULT_LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
-        const val DEFAULT_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/positron"
+        const val DEFAULT_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
+        const val LEGACY_BUGGY_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/positron"
         const val DEFAULT_LINE_COLOR_LIGHT = "#546E7A"
         const val DEFAULT_LINE_COLOR_DARK = "#90A4AE"
+        const val MIN_CIRCLE_INTERVAL_METERS = 100
+        const val MAX_CIRCLE_INTERVAL_METERS = 10_000
+        const val MIN_CIRCLE_COUNT = 1
+        const val MAX_CIRCLE_COUNT = 10
     }
 }
 

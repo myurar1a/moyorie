@@ -80,7 +80,7 @@ fun MiniRadarCanvas(
             // 3. Station dots
             for (pin in pins) {
                 val pt = toOffset(pin.lat, pin.lng)
-                val colorHex = MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, isDarkTheme)
+                val colorHex = MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, pin.isSelected, isDarkTheme)
                 val dotColor = Color(android.graphics.Color.parseColor(colorHex))
                 val r = if (pin.isNearest) 8f else 5f
                 drawCircle(color = dotColor, radius = r, center = pt)

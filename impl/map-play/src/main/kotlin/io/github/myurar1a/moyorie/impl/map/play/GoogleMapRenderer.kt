@@ -200,17 +200,23 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                     }
                 }
 
-                // 3. Voronoi cells
+                // 3. Voronoi cells (selected cyan/teal vs GPS nearest amber/orange)
                 if (payload.showVoronoi) {
                     for (cell in payload.voronoiCells) {
                         if (cell.polygon.size < 3) continue
-                        val isNearest = payload.nearestStationId != null && payload.nearestStationId in cell.seed.memberStationIds
+                        val isSelected = payload.selectedStationId != null && payload.selectedStationId in cell.seed.memberStationIds
+                        val isNearest = !isSelected && payload.nearestStationId != null && payload.nearestStationId in cell.seed.memberStationIds
+                        val fill = when {
+                            isSelected -> Color.argb(56, 0, 172, 193)
+                            isNearest -> Color.argb(42, 255, 143, 0)
+                            else -> Color.TRANSPARENT
+                        }
                         gMap.addPolygon(
                             PolygonOptions()
                                 .addAll(cell.polygon.map { LatLng(it.lat, it.lng) })
                                 .strokeColor(Color.parseColor("#607D8B"))
                                 .strokeWidth(2.5f)
-                                .fillColor(if (isNearest) Color.argb(42, 255, 143, 0) else Color.TRANSPARENT),
+                                .fillColor(fill),
                         )
                     }
                 }
@@ -225,13 +231,16 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                     )
                 }
 
-                // 5. Radar circles
-                if (payload.showRadarCircles) {
+                // 5. Distance circles (interval * count)
+                if (payload.showDistanceCircles) {
                     payload.userLocation?.let { user ->
-                        listOf(500.0, 1_000.0, 2_000.0).forEach { r ->
+                        MapGeoJsonBuilder.buildDistanceCircleRadii(
+                            payload.distanceCircleIntervalMeters,
+                            payload.distanceCircleCount,
+                        ).forEach { r ->
                             gMap.addCircle(
                                 CircleOptions()
-                                    .center(LatLng(user.lat, user.lng))
+                                    .center(LatLng(user.point.lat, user.point.lng))
                                     .radius(r)
                                     .strokeColor(Color.argb(150, 30, 136, 229))
                                     .strokeWidth(2.5f)
@@ -243,9 +252,10 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
 
                 // 6. Station pins
                 for (pin in payload.pins) {
-                    val fill = Color.parseColor(MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, payload.isDarkTheme))
+                    val fill = Color.parseColor(MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, pin.isSelected, payload.isDarkTheme))
                     val stroke = if (pin.kind == StationPinKind.EXTRA_CLOSED) Color.parseColor("#607D8B") else Color.WHITE
                     val radiusMeters = when {
+                        pin.isSelected -> 60.0
                         pin.isNearest -> 55.0
                         pin.kind == StationPinKind.TARGET -> 45.0
                         else -> 32.0
@@ -260,11 +270,37 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                     )
                 }
 
+                // 7. User location blue dot + accuracy circle
+                payload.userLocation?.let { user ->
+                    val latLng = LatLng(user.point.lat, user.point.lng)
+                    if (user.accuracyMeters > 0f && user.accuracyMeters.isFinite()) {
+                        gMap.addCircle(
+                            CircleOptions()
+                                .center(latLng)
+                                .radius(user.accuracyMeters.toDouble())
+                                .strokeColor(Color.argb(110, 66, 133, 244))
+                                .strokeWidth(1.5f)
+                                .fillColor(Color.argb(46, 66, 133, 244)),
+                        )
+                    }
+                    gMap.addCircle(
+                        CircleOptions()
+                            .center(latLng)
+                            .radius(18.0)
+                            .fillColor(Color.parseColor("#1A73E8"))
+                            .strokeColor(Color.WHITE)
+                            .strokeWidth(4f),
+                    )
+                }
+
                 if (payload.camera.followUser) {
                     gMap.animateCamera(
-                        CameraUpdateFactory.newLatLngZoom(
-                            LatLng(payload.camera.lat, payload.camera.lng),
-                            payload.camera.zoom.toFloat(),
+                        CameraUpdateFactory.newCameraPosition(
+                            com.google.android.gms.maps.model.CameraPosition.Builder()
+                                .target(LatLng(payload.camera.lat, payload.camera.lng))
+                                .zoom(payload.camera.zoom.toFloat())
+                                .bearing(payload.camera.bearing.toFloat())
+                                .build(),
                         ),
                     )
                 }

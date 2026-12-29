@@ -443,4 +443,27 @@ class DatabaseLayerTest {
             holder.close()
         }
     }
+
+    @Test
+    fun appSettingsDataStoreMigratesLegacyDarkStyleUrlOnReadAndUpdateWithoutTouchingAutoFill() = runTest {
+        val prefsFile = tempFolder.newFile("legacy_settings.preferences_pb").apply { delete() }
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { prefsFile }
+        val store = AppSettingsDataStore(ds)
+
+        store.set(
+            AppSettings(
+                autoFillEnabled = false,
+                darkStyleUrl = AppSettings.LEGACY_BUGGY_DARK_STYLE_URL,
+            ),
+        )
+        val afterRead = store.get()
+        assertEquals(AppSettings.DEFAULT_DARK_STYLE_URL, afterRead.darkStyleUrl)
+        assertFalse(afterRead.autoFillEnabled)
+
+        store.update { it.copy(showVoronoi = false) }
+        val afterUpdate = store.get()
+        assertEquals(AppSettings.DEFAULT_DARK_STYLE_URL, afterUpdate.darkStyleUrl)
+        assertFalse(afterUpdate.autoFillEnabled)
+        assertFalse(afterUpdate.showVoronoi)
+    }
 }

@@ -37,4 +37,10 @@ class AchievementCalculatorTest {
         assertEquals(1, summary.byLine.size) // extra line excluded
         assertEquals("JR函館本線", summary.byLine[0].label)
     }
+
+    @Test
+    fun recordsDefaultTabIsAccessHistory() {
+        assertEquals(RecordsTab.ACCESS_HISTORY, RecordsUiState().defaultTab)
+        assertEquals(0, RecordsTab.ACCESS_HISTORY.index)
+    }
 }

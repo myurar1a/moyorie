@@ -28,6 +28,7 @@ data class MapStationPin(
     val lng: Double,
     val kind: StationPinKind,
     val isNearest: Boolean = false,
+    val isSelected: Boolean = false,
 )
 
 data class MapLineSegment(
@@ -37,23 +38,31 @@ data class MapLineSegment(
     val isExtra: Boolean,
 )
 
+data class UserLocationMarker(
+    val point: GeoPoint,
+    val accuracyMeters: Float,
+)
+
 data class MapOverlayPayload(
     val isDarkTheme: Boolean = false,
     val styleUrl: String = DEFAULT_OPENFREEMAP_LIGHT,
     val camera: MapCameraState = MapCameraState(),
-    val userLocation: GeoPoint? = null,
+    val userLocation: UserLocationMarker? = null,
     val nearestStationId: String? = null,
+    val selectedStationId: String? = null,
     val pins: List<MapStationPin> = emptyList(),
     val lineSegments: List<MapLineSegment> = emptyList(),
     val voronoiCells: List<VoronoiCell> = emptyList(),
     val trackPoints: List<GeoPoint> = emptyList(),
     val showLinePolylines: Boolean = true,
     val showVoronoi: Boolean = true,
-    val showRadarCircles: Boolean = true,
+    val showDistanceCircles: Boolean = false,
+    val distanceCircleIntervalMeters: Int = 500,
+    val distanceCircleCount: Int = 3,
 ) {
     companion object {
         const val DEFAULT_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/styles/liberty"
-        const val DEFAULT_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/positron"
+        const val DEFAULT_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/dark"
         const val FALLBACK_LINE_LIGHT = "#546E7A"
         const val FALLBACK_LINE_DARK = "#90A4AE"
     }
@@ -70,7 +79,11 @@ data class MapCallbacks(
     val onClusterTapped: (MapClusterSelection) -> Unit = {},
 )
 
-fun Station.toMapPin(kind: StationPinKind, isNearest: Boolean): MapStationPin = MapStationPin(
+fun Station.toMapPin(
+    kind: StationPinKind,
+    isNearest: Boolean,
+    isSelected: Boolean = false,
+): MapStationPin = MapStationPin(
     stationId = stationId,
     name = name,
     primaryLineName = primaryLineName,
@@ -78,4 +91,5 @@ fun Station.toMapPin(kind: StationPinKind, isNearest: Boolean): MapStationPin = 
     lng = lng,
     kind = kind,
     isNearest = isNearest,
+    isSelected = isSelected,
 )

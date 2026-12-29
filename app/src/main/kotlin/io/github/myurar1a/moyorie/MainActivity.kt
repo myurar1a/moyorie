@@ -11,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -161,6 +163,10 @@ class MainActivity : ComponentActivity() {
                         navController = navController,
                         startDestination = TopTab.HOME.route,
                         modifier = Modifier.fillMaxSize(),
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None },
                     ) {
                         composable(TopTab.HOME.route) {
                             val renderer = homeVm.resolveActiveRenderer(settingsState.settings.mapEngine)
@@ -213,23 +219,42 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onToggleLines = homeVm::toggleLayerLines,
                                 onToggleVoronoi = homeVm::toggleLayerVoronoi,
-                                onToggleRadar = homeVm::toggleLayerRadar,
-                                onCenterUser = homeVm::centerOnUser,
+                                onToggleDistanceCircles = homeVm::toggleLayerDistanceCircles,
+                                onSetMapEngine = homeVm::setMapEngine,
+                                onToggleShowArchived = homeVm::toggleShowArchived,
+                                onToggleShowExtraClosed = homeVm::toggleShowExtraClosed,
+                                onMyLocationClicked = homeVm::onMyLocationClicked,
+                                onResetNorth = homeVm::resetBearingNorth,
                                 onClearTrack = homeVm::clearTrackOverlay,
                                 onCameraMoved = homeVm::onCameraMoved,
                                 onClusterTapped = homeVm::onClusterTapped,
-                                onDismissClusterDialog = homeVm::dismissClusterDialog,
+                                onSelectStation = homeVm::selectStation,
+                                onClearSelection = homeVm::clearStationSelection,
+                                onToggleManualAccess = homeVm::toggleManualAccess,
+                                onToggleTarget = homeVm::toggleTargetStation,
+                                onSearchQueryChanged = homeVm::updateSearchQuery,
                             )
                         }
 
                         composable(TopTab.RECORDS.route) {
                             RecordsScreen(
                                 uiState = recordsState,
+                                onOpenStationOnMap = { stationId ->
+                                    homeVm.selectStationById(stationId)
+                                    navController.navigate(TopTab.HOME.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                onDeleteAccess = recordsVm::deleteAccess,
                                 onSearchQueryChanged = recordsVm::updateSearchQuery,
                                 onToggleManualAccess = recordsVm::toggleManualAccess,
                                 onToggleTarget = recordsVm::toggleTargetStation,
-                                onViewTrackOnMap = {
-                                    recordsVm.loadTrackPoints { pts ->
+                                onViewTrackSessionOnMap = { sessionId ->
+                                    recordsVm.loadTrackPointsForSession(sessionId) { pts ->
                                         homeVm.showTrackPointsOnMap(pts)
                                         navController.navigate(TopTab.HOME.route) {
                                             popUpTo(navController.graph.findStartDestination().id) {
@@ -240,6 +265,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
+                                onDeleteTrackSession = recordsVm::deleteTrackSession,
                                 onDeleteTrackPoints = recordsVm::deleteAllTrackPoints,
                                 onExportJsonClick = {
                                     recordsVm.exportBackupJson { raw ->

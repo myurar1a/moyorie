@@ -198,7 +198,7 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
          * 1. Base map -> 2. Railway lines -> 3. Voronoi -> 4. Track log -> 5. Radar -> 6. Station pins
          */
         fun installOverlayLayers(style: Style) {
-            listOf(SRC_LINES_MAIN, SRC_LINES_EXTRA, SRC_VORONOI, SRC_TRACK, SRC_RADAR, SRC_PINS).forEach { id ->
+            listOf(SRC_LINES_MAIN, SRC_LINES_EXTRA, SRC_VORONOI, SRC_TRACK, SRC_RADAR, SRC_PINS, SRC_USER_ACCURACY, SRC_USER_DOT).forEach { id ->
                 if (style.getSource(id) == null) {
                     style.addSource(GeoJsonSource(id, MapGeoJsonBuilder.EMPTY_COLLECTION))
                 }
@@ -227,17 +227,19 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 style.addLayer(
                     FillLayer("lyr_moyorie_voronoi_fill", SRC_VORONOI).withProperties(
                         fillColor(
-                            Expression.switchCase(
-                                Expression.get("isNearest"),
-                                Expression.color(Color.parseColor("#FF8F00")),
+                            Expression.match(
+                                Expression.get("role"),
                                 Expression.color(Color.TRANSPARENT),
+                                Expression.stop("selected", Expression.color(Color.parseColor("#00ACC1"))),
+                                Expression.stop("nearest", Expression.color(Color.parseColor("#FF8F00"))),
                             ),
                         ),
                         fillOpacity(
-                            Expression.switchCase(
-                                Expression.get("isNearest"),
-                                Expression.literal(0.16f),
+                            Expression.match(
+                                Expression.get("role"),
                                 Expression.literal(0.0f),
+                                Expression.stop("selected", Expression.literal(0.22f)),
+                                Expression.stop("nearest", Expression.literal(0.16f)),
                             ),
                         ),
                     ),
@@ -281,7 +283,28 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     ),
                 )
             }
+            if (style.getLayer("lyr_moyorie_user_accuracy") == null) {
+                style.addLayer(
+                    FillLayer("lyr_moyorie_user_accuracy", SRC_USER_ACCURACY).withProperties(
+                        fillColor(Color.parseColor("#4285F4")),
+                        fillOpacity(0.18f),
+                    ),
+                )
+            }
+            if (style.getLayer("lyr_moyorie_user_dot") == null) {
+                style.addLayer(
+                    CircleLayer("lyr_moyorie_user_dot", SRC_USER_DOT).withProperties(
+                        circleColor(Color.parseColor("#1A73E8")),
+                        circleRadius(7.5f),
+                        circleStrokeColor(Color.WHITE),
+                        circleStrokeWidth(2.6f),
+                    ),
+                )
+            }
         }
+
+        const val SRC_USER_ACCURACY = "src_moyorie_user_accuracy"
+        const val SRC_USER_DOT = "src_moyorie_user_dot"
 
         fun applyOverlayData(style: Style, payload: MapOverlayPayload) {
             style.getSourceAs<GeoJsonSource>(SRC_LINES_MAIN)?.setGeoJson(
@@ -300,7 +323,11 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
             )
             style.getSourceAs<GeoJsonSource>(SRC_VORONOI)?.setGeoJson(
                 if (payload.showVoronoi) {
-                    MapGeoJsonBuilder.buildVoronoiGeoJson(payload.voronoiCells, payload.nearestStationId)
+                    MapGeoJsonBuilder.buildVoronoiGeoJson(
+                        cells = payload.voronoiCells,
+                        nearestStationId = payload.nearestStationId,
+                        selectedStationId = payload.selectedStationId,
+                    )
                 } else {
                     MapGeoJsonBuilder.EMPTY_COLLECTION
                 },
@@ -309,14 +336,24 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 MapGeoJsonBuilder.buildTrackGeoJson(payload.trackPoints),
             )
             style.getSourceAs<GeoJsonSource>(SRC_RADAR)?.setGeoJson(
-                if (payload.showRadarCircles) {
-                    MapGeoJsonBuilder.buildRadarCirclesGeoJson(payload.userLocation)
+                if (payload.showDistanceCircles) {
+                    MapGeoJsonBuilder.buildDistanceCirclesGeoJson(
+                        center = payload.userLocation?.point,
+                        intervalMeters = payload.distanceCircleIntervalMeters,
+                        count = payload.distanceCircleCount,
+                    )
                 } else {
                     MapGeoJsonBuilder.EMPTY_COLLECTION
                 },
             )
             style.getSourceAs<GeoJsonSource>(SRC_PINS)?.setGeoJson(
                 MapGeoJsonBuilder.buildPinsGeoJson(payload.pins, payload.isDarkTheme),
+            )
+            style.getSourceAs<GeoJsonSource>(SRC_USER_ACCURACY)?.setGeoJson(
+                MapGeoJsonBuilder.buildUserLocationAccuracyGeoJson(payload.userLocation),
+            )
+            style.getSourceAs<GeoJsonSource>(SRC_USER_DOT)?.setGeoJson(
+                MapGeoJsonBuilder.buildUserLocationDotGeoJson(payload.userLocation),
             )
         }
     }

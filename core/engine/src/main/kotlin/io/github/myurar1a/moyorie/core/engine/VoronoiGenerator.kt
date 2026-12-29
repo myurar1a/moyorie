@@ -18,8 +18,9 @@ import kotlin.math.hypot
 object VoronoiGenerator {
     const val MAX_SEEDS = 450
     const val MAX_VIEWPORT_SPAN_LAT_DEG = 1.5
-    const val SEED_MARGIN_FRACTION = 0.35
-    const val CLIP_MARGIN_FRACTION = 0.20
+    // Wide outer margins so clipped Voronoi borders sit off-screen (eliminating visible square edges).
+    const val SEED_MARGIN_FRACTION = 0.85
+    const val CLIP_MARGIN_FRACTION = 0.65
     const val CLUSTER_DISTANCE_METERS = 0.5
     private const val EARTH_RADIUS_M = 6_371_000.0
     private const val DEG_TO_RAD = PI / 180.0

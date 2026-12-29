@@ -260,6 +260,12 @@ interface UserDao {
     @Query("SELECT * FROM track_points ORDER BY recorded_at ASC")
     suspend fun getAllTrackPoints(): List<TrackPointEntity>
 
+    @Query("SELECT * FROM track_points WHERE session_id = :sessionId ORDER BY recorded_at ASC")
+    suspend fun getTrackPointsForSession(sessionId: String): List<TrackPointEntity>
+
+    @Query("DELETE FROM track_points WHERE session_id = :sessionId")
+    suspend fun deleteTrackSession(sessionId: String): Int
+
     @Query("DELETE FROM track_points WHERE recorded_at < :cutoffEpochMs")
     suspend fun deleteTrackPointsOlderThan(cutoffEpochMs: Long): Int
 

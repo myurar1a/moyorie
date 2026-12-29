@@ -38,7 +38,7 @@ object TrackingNotifications {
                 "測位中ステータス",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "モヨリーの常駐測位ステータスを表示します"
+                description = "moyorie の常駐測位ステータスを表示します"
                 setShowBadge(false)
             },
             NotificationChannel(
