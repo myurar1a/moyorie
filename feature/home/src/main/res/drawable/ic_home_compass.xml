@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-drawn Material Symbols-style icon (Apache 2.0 style geometry), tinted at use site. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:pathData="M15.5,8.5 L13.2,13.2 L8.5,15.5 L10.8,10.8 Z"
+        android:fillColor="#FF000000" />
+    <path
+        android:pathData="M12,3a9,9 0,1 0,0.01 0"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+</vector>

@@ -7,7 +7,7 @@
 ### 1.1 MapLibre Native 強化・法的/規約配慮
 - **16KBページサイズ対応**：MapLibre Android 11.13.x 以降を採用。
 - **背景地図**：OSM互換無償ベクタータイル（OpenFreeMap等）をデフォルト採用（国土地理院タイルキャッシュに伴う測量法リスク回避）。`HttpRequestUtil.setOkHttpClient(...)` で固有 `User-Agent: Moyorie/<ver> (...)` を付与。設定でライト/ダーク別のカスタムスタイルURL差し替え可。
-- **レイヤー描画順（下→上）**：①ベース地図 → ②**自前鉄道路線レイヤー**（`line_polylines` 可視領域カリング＋`color_hex` データ駆動 `LineLayer`、`NULL` 時はライト `#546E7A` / ダーク `#90A4AE` フォールバック）→ ③ボロノイ領域・境界（最寄り駅セル微ハイライト：`memberStationIds` 判定）→ ④移動記録トラック（閲覧時）→ ⑤同心円レーダー → ⑥駅ピン（未アクセス / アクセス済 / 指定駅 / `showArchivedAccessedStations` ON時の削除済み過去アクセス駅グレーピン / `showExtraClosedStations` ON時の `extra` 未登録廃駅・廃線グレー破線風）。
+- **レイヤー描画順（下→上）**：①ベース地図 → ②**自前鉄道路線レイヤー**（`line_polylines` 可視領域カリング＋`color_hex` データ駆動 `LineLayer`、`NULL` 時はライト `#546E7A` / ダーク `#90A4AE` フォールバック）→ ③ボロノイ領域・境界（最寄り駅セル微ハイライト：`memberStationIds` 判定）→ ④移動記録トラック（閲覧時）→ ⑤同心円レーダー → ⑥駅ピン（未アクセス / アクセス済 / 指定駅 / `showArchivedAccessedStations` ON時の削除済み過去アクセス駅グレーピン / `showExtraClosedStations` ON時の `extra` 未登録廃駅・廃線グレー破線風）。駅メモ属性（`stations.ekimemo_attr`）による色分けは表示目的に限り解禁し、属性相性・スコア計算等のゲームロジックには使わない。属性未取込（`NULL`）の間は通常色へフォールバックする。
 
 ## 2. 3段階オーバーレイ＆Android 17 App Bubbles
 ### 2.1 `OverlayLifecycleOwner` & テーマコンテキスト必須化
@@ -18,6 +18,7 @@
 - 最寄り駅変化・指定駅接近時に画面上部へ数秒フローティング表示（タップで即消去）。
 - 表示内容：代表路線名＋「ほかN路線」、駅名、**現在地から最寄り駅までの距離**、アクセス状態バッジ（※前駅からの距離は表示しない）。
 - **権限未許可時の厳密ルール**：`Settings.canDrawOverlays` が `false` の場合、標準の Heads-up Notification へ自動フォールバックさせない。通常通知とバナー機能は独立とし、「バナーのみ使用不可（利用ONまたはタップ時に権限を再要求）」とする。
+- **前景＋フルスクリーン時の表示抑制**：本アプリが前景かつフルスクリーン表示中のときだけ、バナーを表示しない（表示中のバナーも消す）。フルスクリーンの地図自体が最寄駅を表示しており、バナーが覆うだけになるため。前景でも非フルスクリーン、または背景では従来どおり表示する。前景・フルスクリーン状態はUI側（app/home）が `AppDisplayStateHolder`（`feature/tracking`）へ書き込み、tracking側は参照のみ行う。**これは表示可能なバナーの表示抑制であり、上記のフォールバック禁止ルールとは別物**である（抑制時にHeads-up通知へ振り替えることはしない。通知・TTS・バイブは通常どおり）。
 
 ### 2.3 常駐ミニHUDオーバーレイ（任意ON/OFF）
 - ドラッグ移動（画面端スナップ＋相対比率保存）・半透明スライダー・折りたたみ（ピル表示 ⇄ 詳細HUD）に対応。
@@ -43,12 +44,14 @@
 
 ## 3. 通知・TTS・他アプリ起動中抑止
 - **通知チャネル分離**：`ch_tracking_ongoing`（常駐）、`ch_station_unaccessed`（未アクセス音/バイブ）、`ch_station_accessed`（既アクセス差別化）、`ch_target_alert`（指定駅接近）、`ch_system_alerts`（自動再開失敗・権限誘導等）。
-- **駅別再通知防止**：駅単位で `reNotifyCooldownMinutes`（デフォルト5分、カスタム可）の間は通知・バナー・TTSを抑止。
+- **駅別再通知防止（クールダウン）**：駅単位で `reNotifyCooldownMinutes`（デフォルト5分、カスタム可）の間は通知・バナー・TTSを抑止。
+- **再通知タイマー（繰り返し）**：同一駅滞在中、固定間隔（既定5分）またはランダム間隔（既定3〜8分を毎回抽選）で再通知を繰り返す。クールダウンとは独立した別機能で、詳細は `docs/03` §2。通知文言はタイトル「{駅名}（再通知）」、本文「{路線} / {距離}・最寄駅になってから約n分」。バナー/TTS連動は設定（既定OFF）に従う。
+- **バイブレーション**：最寄駅通知（変更・再通知）を出すときに直接 `Vibrator` で鳴らす（既定 `DOUBLE`、パターン5種、通知権限なしでも鳴る）。指定駅接近アラートでは鳴らさない。`USAGE_NOTIFICATION` でDND・サイレントを迂回しない。詳細は `docs/03` §2。
 - **TTS読み上げ**：読み仮名（`name_kana`）優先オプション、`USAGE_ASSISTANCE_NAVIGATION_GUIDANCE` ＋ `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`。対象絞り込みは `docs/03` §2 に準拠。
 - **他アプリ起動中抑止（`ForegroundAppMonitor`）**：
   - **`QUERY_ALL_PACKAGES` 不使用**。`<queries>` 限定宣言＋ユーザーによるパッケージ名手動追加に対応。
   - 標準は `UsageStatsManager.queryEvents()` 追跡（`ACTION_SCREEN_OFF` でキャッシュ即リセット）。
-  - 抑止中は **通知音・バイブ・TTSのみを抑止** し、バナー・常駐通知テキスト・自動記録は継続。
+  - 抑止中は **通知音・バイブ・TTSのみを抑止** し、バナー・常駐通知テキスト・自動記録は継続。再通知タイマーの通知も同様に無音・無バイブで出す。
 
 ## 4. 画面・ナビゲーション設計
 Material 3 `NavigationSuiteScaffold` により、`Compact`（BottomNav）／`Medium・Expanded`（NavigationRail）を自動適応し、3タブそれぞれのバックスタックを維持。

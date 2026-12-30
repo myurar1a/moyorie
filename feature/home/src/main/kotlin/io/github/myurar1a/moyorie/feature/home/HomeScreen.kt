@@ -1,8 +1,14 @@
 package io.github.myurar1a.moyorie.feature.home
 
+import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.animateTo
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -13,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -24,10 +31,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -38,29 +48,53 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.myurar1a.moyorie.core.map.MapCallbacks
+import io.github.myurar1a.moyorie.core.map.MapCameraLogic
 import io.github.myurar1a.moyorie.core.map.MapCameraState
 import io.github.myurar1a.moyorie.core.map.MapClusterSelection
 import io.github.myurar1a.moyorie.core.map.MapRenderer
 import io.github.myurar1a.moyorie.core.model.BoundingBox
+import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.Station
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
-import kotlin.math.abs
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -92,6 +126,18 @@ fun HomeScreen(
     onToggleTarget: (Station) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    onEnterFullscreen: () -> Unit = {},
+    onExitFullscreen: () -> Unit = {},
+    onNavigateTab: (String) -> Unit = {},
+    onZoomBy: (Double) -> Unit = {},
+    onBearingChanged: (Double) -> Unit = {},
+    onSetPinColorMode: (StationPinColorMode) -> Unit = {},
+    onSetPinAttrOutlineEnabled: (Boolean) -> Unit = {},
+    onSetAccessedFillEnabled: (Boolean) -> Unit = {},
+    onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
+    onSetZoomButtonsVisible: (Boolean) -> Unit = {},
+    onDismissOneShot: () -> Unit = {},
 ) {
     HomeScreenContent(
         uiState = uiState,
@@ -108,6 +154,7 @@ fun HomeScreen(
                 callbacks = MapCallbacks(
                     onCameraMoved = onCameraMoved,
                     onUserCameraGesture = onUserCameraGesture,
+                    onBearingChanged = onBearingChanged,
                     onClusterTapped = onClusterTapped,
                     onStyleLoadFailed = onStyleLoadFailed,
                 ),
@@ -135,6 +182,17 @@ fun HomeScreen(
         onRetryMapStyle = onRetryMapStyle,
         onDismissError = onDismissError,
         onDismissStyleError = onDismissStyleError,
+        isFullscreen = isFullscreen,
+        onEnterFullscreen = onEnterFullscreen,
+        onExitFullscreen = onExitFullscreen,
+        onNavigateTab = onNavigateTab,
+        onZoomBy = onZoomBy,
+        onSetPinColorMode = onSetPinColorMode,
+        onSetPinAttrOutlineEnabled = onSetPinAttrOutlineEnabled,
+        onSetAccessedFillEnabled = onSetAccessedFillEnabled,
+        onSetAccessedFillColor = onSetAccessedFillColor,
+        onSetZoomButtonsVisible = onSetZoomButtonsVisible,
+        onDismissOneShot = onDismissOneShot,
         modifier = modifier,
     )
 }
@@ -165,11 +223,24 @@ fun HomeScreenContent(
     onRetryMapStyle: () -> Unit = {},
     onDismissError: () -> Unit = {},
     onDismissStyleError: () -> Unit = {},
+    isFullscreen: Boolean = false,
+    onEnterFullscreen: () -> Unit = {},
+    onExitFullscreen: () -> Unit = {},
+    onNavigateTab: (String) -> Unit = {},
+    onZoomBy: (Double) -> Unit = {},
+    onSetPinColorMode: (StationPinColorMode) -> Unit = {},
+    onSetPinAttrOutlineEnabled: (Boolean) -> Unit = {},
+    onSetAccessedFillEnabled: (Boolean) -> Unit = {},
+    onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
+    onSetZoomButtonsVisible: (Boolean) -> Unit = {},
+    onDismissOneShot: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var sheetStage by rememberSaveable { mutableStateOf(BottomSheetStage.COLLAPSED) }
     var showLayersSheet by rememberSaveable { mutableStateOf(false) }
     var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+    var showFullscreenMenu by rememberSaveable { mutableStateOf(false) }
+    var showPinColorModeSheet by rememberSaveable { mutableStateOf(false) }
+    var showFillColorSheet by rememberSaveable { mutableStateOf(false) }
     // Station whose access record is pending removal confirmation.
     var pendingAccessRemoval by remember { mutableStateOf<Station?>(null) }
     val requestToggleAccess: (Station) -> Unit = { station ->
@@ -179,35 +250,155 @@ fun HomeScreenContent(
             onToggleManualAccess(station)
         }
     }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val outerMaxHeight = maxHeight
             val isWideLandscape = maxWidth >= 720.dp && maxWidth > maxHeight
             val isBubbleCompact = maxHeight < 520.dp
+            // Peek stays at the current 92dp (60dp in bubble-compact).
+            val peekHeight = if (isBubbleCompact) 60.dp else 92.dp
+            val containerHeightPx = with(density) { outerMaxHeight.toPx() }
+            val peekHeightPx = with(density) { peekHeight.toPx() }
+            val expandedHeightPx = containerHeightPx * 0.72f
+            val anchorOffsets = remember(containerHeightPx, peekHeightPx) {
+                HomeMapLogic.drawerAnchorOffsetsPx(containerHeightPx, peekHeightPx)
+            }
+            val drawerAnchors = remember(anchorOffsets) {
+                DraggableAnchors {
+                    BottomSheetStage.EXPANDED at (anchorOffsets[BottomSheetStage.EXPANDED] ?: 0f)
+                    BottomSheetStage.HALF at (anchorOffsets[BottomSheetStage.HALF] ?: 0f)
+                    BottomSheetStage.COLLAPSED at (anchorOffsets[BottomSheetStage.COLLAPSED] ?: 0f)
+                }
+            }
+            val drawerState = remember {
+                AnchoredDraggableState(
+                    initialValue = BottomSheetStage.COLLAPSED,
+                    anchors = drawerAnchors,
+                    positionalThreshold = { distance ->
+                        maxOf(
+                            distance * HomeMapLogic.DRAWER_POSITIONAL_THRESHOLD_FRACTION,
+                            with(density) { HomeMapLogic.DRAWER_MIN_POSITIONAL_THRESHOLD_DP.dp.toPx() },
+                        )
+                    },
+                    velocityThreshold = {
+                        with(density) { HomeMapLogic.DRAWER_VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx() }
+                    },
+                    snapAnimationSpec = spring(),
+                    decayAnimationSpec = exponentialDecay(),
+                )
+            }
+            LaunchedEffect(drawerAnchors) { drawerState.updateAnchors(drawerAnchors) }
+            val drawerNestedScroll = remember(drawerState) {
+                DrawerNestedScrollConnection(drawerState)
+            }
+            // The drawer is hidden while stopped (map gets the space), kept
+            // while paused (nearby context is still valid), and kept in
+            // selection mode even when stopped.
+            val showDrawer = !isFullscreen && !isWideLandscape &&
+                (uiState.tracking.trackingState != TrackingState.Stopped || uiState.isSelectionMode)
+            val collapsedOffsetPx = anchorOffsets[BottomSheetStage.COLLAPSED] ?: 0f
+
+            // Visible drawer height, read in the layout phase via offset
+            // lambdas so dragging does not recompose the controls per frame.
+            fun visibleDrawerHeightPx(): Float {
+                if (!showDrawer) return 0f
+                val offset = drawerState.offset.takeIf { it.isFinite() } ?: collapsedOffsetPx
+                return (expandedHeightPx - offset).coerceAtLeast(0f)
+            }
 
             if (isWideLandscape) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    Surface(
-                        modifier = Modifier
-                            .width(340.dp)
-                            .fillMaxHeight(),
-                        color = if (uiState.isSelectionMode) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        tonalElevation = 2.dp,
-                    ) {
-                        Column(
+                    if (!isFullscreen) {
+                        Surface(
                             modifier = Modifier
-                                .statusBarsPadding()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .width(340.dp)
+                                .fillMaxHeight(),
+                            color = if (uiState.isSelectionMode) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            tonalElevation = 2.dp,
                         ) {
+                            Column(
+                                modifier = Modifier
+                                    .statusBarsPadding()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CompactStatusBar(
+                                    uiState = uiState,
+                                    onStart = onStart,
+                                    onPause = onPause,
+                                    onResume = onResume,
+                                    onStop = onStop,
+                                    onOpenSearch = { showSearchSheet = true },
+                                )
+                                OneShotChip(uiState = uiState, onDismiss = onDismissOneShot)
+                                uiState.selectedStation?.let { selected ->
+                                    StationCalloutCard(
+                                        uiState = uiState,
+                                        station = selected,
+                                        candidates = uiState.selectedClusterStations,
+                                        distanceFromGpsMeters = uiState.selectedDistanceFromGpsMeters,
+                                        isAccessed = selected.stationId in uiState.accessedStationIds,
+                                        isTarget = selected.stationId in uiState.targetStationIds,
+                                        onSelectCandidate = onSelectStation,
+                                        onToggleAccess = { requestToggleAccess(selected) },
+                                        onToggleTarget = { onToggleTarget(selected) },
+                                        onClose = onClearSelection,
+                                    )
+                                }
+                                HorizontalDivider()
+                                NearbySheetHeader(
+                                    uiState = uiState,
+                                    onReturnToCurrentLocation = onMyLocationClicked,
+                                )
+                                NearbyStationList(
+                                    stations = uiState.nearbyStations,
+                                    onClickStation = { onSelectStation(it.station) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        mapContent(Modifier.fillMaxSize())
+                        MapControls(
+                            uiState = uiState,
+                            isFullscreen = isFullscreen,
+                            onResetNorth = onResetNorth,
+                            onOpenLayers = { showLayersSheet = true },
+                            onOpenMenu = { showFullscreenMenu = true },
+                            onMyLocation = onMyLocationClicked,
+                            onClearTrack = onClearTrack,
+                            onZoomBy = onZoomBy,
+                            onEnterFullscreen = onEnterFullscreen,
+                            bottomOffsetPx = { 0f },
+                            topPaddingDp = 12,
+                        )
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    mapContent(Modifier.fillMaxSize())
+
+                    // Top status card (hidden in fullscreen) + small chips.
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!isFullscreen) {
                             CompactStatusBar(
                                 uiState = uiState,
                                 onStart = onStart,
@@ -216,110 +407,38 @@ fun HomeScreenContent(
                                 onStop = onStop,
                                 onOpenSearch = { showSearchSheet = true },
                             )
-                            uiState.selectedStation?.let { selected ->
-                                StationCalloutCard(
-                                    station = selected,
-                                    candidates = uiState.selectedClusterStations,
-                                    distanceFromGpsMeters = uiState.selectedDistanceFromGpsMeters,
-                                    isAccessed = selected.stationId in uiState.accessedStationIds,
-                                    isTarget = selected.stationId in uiState.targetStationIds,
-                                    onSelectCandidate = onSelectStation,
-                                    onToggleAccess = { requestToggleAccess(selected) },
-                                    onToggleTarget = { onToggleTarget(selected) },
-                                    onClose = onClearSelection,
-                                )
-                            }
-                            HorizontalDivider()
-                            NearbySheetHeader(
-                                uiState = uiState,
-                                onReturnToCurrentLocation = onMyLocationClicked,
-                            )
-                            NearbyStationList(
-                                stations = uiState.nearbyStations,
-                                onClickStation = { onSelectStation(it.station) },
-                                modifier = Modifier.weight(1f),
-                            )
                         }
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        mapContent(Modifier.fillMaxSize())
-                        MapSideControls(
-                            camera = uiState.camera,
-                            hasTrackOverlay = uiState.showingTrackPoints,
-                            onResetNorth = onResetNorth,
-                            onOpenLayers = { showLayersSheet = true },
-                            onMyLocation = onMyLocationClicked,
-                            onClearTrack = onClearTrack,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding()
-                                .padding(12.dp),
-                        )
-                    }
-                }
-            } else {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    mapContent(Modifier.fillMaxSize())
-
-                    // Top compact status bar (Edge-to-Edge safe with statusBarsPadding)
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CompactStatusBar(
-                            uiState = uiState,
-                            onStart = onStart,
-                            onPause = onPause,
-                            onResume = onResume,
-                            onStop = onStop,
-                            onOpenSearch = { showSearchSheet = true },
-                        )
-                        if (uiState.voronoiSuppressedReason != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                            ) {
-                                Text(
-                                    text = "※広域表示のためボロノイ図を一時抑止中",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (uiState.voronoiSuppressedReason != null) {
+                                SmallPill(text = "※広域表示のためボロノイ図を一時抑止中")
+                            }
+                            if (uiState.attributeColorFallbackActive) {
+                                SmallPill(text = "駅メモ属性未取得のためアクセス状態の色で表示中")
                             }
                         }
+                        OneShotChip(uiState = uiState, onDismiss = onDismissOneShot)
                     }
 
-                    // Google Maps-style floating controls (Compass, Layers, My Location)
-                    val collapsedPeek = if (isBubbleCompact) 60.dp else 92.dp
-                    val maxSheetHeight = when (sheetStage) {
-                        BottomSheetStage.COLLAPSED -> collapsedPeek
-                        BottomSheetStage.HALF -> outerMaxHeight * 0.42f
-                        BottomSheetStage.EXPANDED -> outerMaxHeight * 0.72f
-                    }
-                    MapSideControls(
-                        camera = uiState.camera,
-                        hasTrackOverlay = uiState.showingTrackPoints,
+                    // Google Maps-style controls: layers/compass top-right,
+                    // [+]/[-]/my-location/fullscreen bottom-right.
+                    MapControls(
+                        uiState = uiState,
+                        isFullscreen = isFullscreen,
                         onResetNorth = onResetNorth,
                         onOpenLayers = { showLayersSheet = true },
+                        onOpenMenu = { showFullscreenMenu = true },
                         onMyLocation = onMyLocationClicked,
                         onClearTrack = onClearTrack,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .padding(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 112.dp,
-                                bottom = maxSheetHeight + 12.dp,
-                            ),
+                        onZoomBy = onZoomBy,
+                        onEnterFullscreen = onEnterFullscreen,
+                        bottomOffsetPx = { visibleDrawerHeightPx() },
+                        topPaddingDp = if (isFullscreen) 8 else 84,
                     )
 
-                    // Station callout popup above bottom sheet in Selection Mode
+                    // Station callout above the drawer in selection mode.
                     uiState.selectedStation?.let { selected ->
                         StationCalloutCard(
+                            uiState = uiState,
                             station = selected,
                             candidates = uiState.selectedClusterStations,
                             distanceFromGpsMeters = uiState.selectedDistanceFromGpsMeters,
@@ -333,95 +452,105 @@ fun HomeScreenContent(
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)
-                                .padding(bottom = maxSheetHeight + 8.dp),
+                                .offset {
+                                    IntOffset(
+                                        0,
+                                        -(visibleDrawerHeightPx() + with(density) { 8.dp.toPx() }).roundToInt(),
+                                    )
+                                },
                         )
                     }
 
-                    // Swipeable 3-stage bottom sheet
-                    var dragAccum by remember { mutableFloatStateOf(0f) }
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp, max = maxSheetHeight),
-                        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                        color = if (uiState.isSelectionMode) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        tonalElevation = 6.dp,
-                        shadowElevation = 6.dp,
-                    ) {
-                        Column(
+                    // AnchoredDraggable drawer: fixed expanded height,
+                    // translationY-driven, finger-following with spring snap.
+                    if (showDrawer) {
+                        Surface(
                             modifier = Modifier
+                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                                .height(outerMaxHeight * 0.72f)
+                                .offset {
+                                    val offset = drawerState.offset.takeIf { it.isFinite() }
+                                        ?: collapsedOffsetPx
+                                    IntOffset(0, offset.roundToInt())
+                                },
+                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                            color = if (uiState.isSelectionMode) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            tonalElevation = 6.dp,
+                            shadowElevation = 6.dp,
                         ) {
-                            // Drag handle + swipe gesture across 3 stages
                             Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .pointerInput(sheetStage) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = { dragAccum = 0f },
-                                            onVerticalDrag = { _, dragAmount -> dragAccum += dragAmount },
-                                            onDragEnd = {
-                                                sheetStage = when {
-                                                    dragAccum < -40f -> when (sheetStage) {
-                                                        BottomSheetStage.COLLAPSED -> BottomSheetStage.HALF
-                                                        BottomSheetStage.HALF -> BottomSheetStage.EXPANDED
-                                                        BottomSheetStage.EXPANDED -> BottomSheetStage.EXPANDED
-                                                    }
-                                                    dragAccum > 40f -> when (sheetStage) {
-                                                        BottomSheetStage.EXPANDED -> BottomSheetStage.HALF
-                                                        BottomSheetStage.HALF -> BottomSheetStage.COLLAPSED
-                                                        BottomSheetStage.COLLAPSED -> BottomSheetStage.COLLAPSED
-                                                    }
-                                                    else -> sheetStage
-                                                }
-                                                dragAccum = 0f
-                                            },
-                                        )
-                                    }
-                                    .clickable {
-                                        sheetStage = when (sheetStage) {
-                                            BottomSheetStage.COLLAPSED -> BottomSheetStage.HALF
-                                            BottomSheetStage.HALF -> BottomSheetStage.EXPANDED
-                                            BottomSheetStage.EXPANDED -> BottomSheetStage.COLLAPSED
-                                        }
-                                    },
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .fillMaxSize()
+                                    .nestedScroll(drawerNestedScroll)
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
                             ) {
-                                Box(
+                                Column(
                                     modifier = Modifier
-                                        .padding(vertical = 4.dp)
-                                        .width(36.dp)
-                                        .height(4.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.outlineVariant),
-                                )
-                                NearbySheetHeader(
-                                    uiState = uiState,
-                                    onReturnToCurrentLocation = onMyLocationClicked,
-                                )
-                            }
-
-                            if (sheetStage != BottomSheetStage.COLLAPSED) {
+                                        .fillMaxWidth()
+                                        .anchoredDraggable(drawerState, Orientation.Vertical)
+                                        .semantics {
+                                            role = Role.Button
+                                            stateDescription = when (drawerState.currentValue) {
+                                                BottomSheetStage.COLLAPSED -> "周辺駅ドロワー 折りたたみ"
+                                                BottomSheetStage.HALF -> "周辺駅ドロワー 半分展開"
+                                                BottomSheetStage.EXPANDED -> "周辺駅ドロワー 全展開"
+                                            }
+                                            onClick(label = "展開・折りたたみ") {
+                                                scope.launch {
+                                                    drawerState.animateTo(
+                                                        HomeMapLogic.nextDrawerStage(drawerState.currentValue),
+                                                    )
+                                                }
+                                                true
+                                            }
+                                        }
+                                        .clickable {
+                                            scope.launch {
+                                                drawerState.animateTo(
+                                                    HomeMapLogic.nextDrawerStage(drawerState.currentValue),
+                                                )
+                                            }
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(vertical = 4.dp)
+                                            .width(36.dp)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.outlineVariant),
+                                    )
+                                    NearbySheetHeader(
+                                        uiState = uiState,
+                                        onReturnToCurrentLocation = onMyLocationClicked,
+                                    )
+                                    uiState.nearbyStations.firstOrNull()?.let { first ->
+                                        Text(
+                                            text = "${first.station.name}（${first.station.primaryLineName}） / " +
+                                                TrackingNotifications.formatDistance(first.distanceMeters),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 4.dp),
+                                        )
+                                    } ?: Text(
+                                        text = if (uiState.isSelectionMode) "周辺駅なし" else "現在地未取得",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 4.dp),
+                                    )
+                                }
                                 NearbyStationList(
                                     stations = uiState.nearbyStations,
                                     onClickStation = { onSelectStation(it.station) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                uiState.nearbyStations.firstOrNull()?.let { first ->
-                                    Text(
-                                        text = "${first.station.name}（${first.station.primaryLineName}） / ${TrackingNotifications.formatDistance(first.distanceMeters)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                } ?: Text(
-                                    text = if (uiState.isSelectionMode) "周辺駅なし" else "現在地未取得（開始して測位）",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxSize(),
                                 )
                             }
                         }
@@ -474,7 +603,6 @@ fun HomeScreenContent(
         }
     }
 
-
     pendingAccessRemoval?.let { station ->
         AlertDialog(
             onDismissRequest = { pendingAccessRemoval = null },
@@ -492,6 +620,70 @@ fun HomeScreenContent(
         )
     }
 
+    if (showFullscreenMenu) {
+        ModalBottomSheet(onDismissRequest = { showFullscreenMenu = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("メニュー", style = MaterialTheme.typography.titleMedium)
+                MenuRow("探索") { showFullscreenMenu = false }
+                MenuRow("記録") {
+                    showFullscreenMenu = false
+                    onNavigateTab("records")
+                }
+                MenuRow("設定") {
+                    showFullscreenMenu = false
+                    onNavigateTab("settings")
+                }
+                HorizontalDivider()
+                MenuRow("駅検索") {
+                    showFullscreenMenu = false
+                    showSearchSheet = true
+                }
+                MenuRow("地図レイヤー") {
+                    showFullscreenMenu = false
+                    showLayersSheet = true
+                }
+                HorizontalDivider()
+                when (uiState.tracking.trackingState) {
+                    TrackingState.Stopped -> MenuRow("測位を開始") {
+                        showFullscreenMenu = false
+                        onStart()
+                    }
+                    TrackingState.Running -> {
+                        MenuRow("一時停止") {
+                            showFullscreenMenu = false
+                            onPause()
+                        }
+                        MenuRow("測位を終了") {
+                            showFullscreenMenu = false
+                            onStop()
+                        }
+                    }
+                    TrackingState.Paused -> {
+                        MenuRow("測位を再開") {
+                            showFullscreenMenu = false
+                            onResume()
+                        }
+                        MenuRow("測位を終了") {
+                            showFullscreenMenu = false
+                            onStop()
+                        }
+                    }
+                }
+                HorizontalDivider()
+                MenuRow("フルスクリーンを解除") {
+                    showFullscreenMenu = false
+                    onExitFullscreen()
+                }
+                Box(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
     if (showLayersSheet) {
         ModalBottomSheet(onDismissRequest = { showLayersSheet = false }) {
             Column(
@@ -502,8 +694,79 @@ fun HomeScreenContent(
             ) {
                 Text("地図レイヤー・表示設定", style = MaterialTheme.typography.titleMedium)
                 LayerToggleRow("鉄道路線", uiState.settings.showLinePolylines) { onToggleLines() }
-                LayerToggleRow("ボロノイ図", uiState.settings.showVoronoi) { onToggleVoronoi() }
+                LayerToggleRow("ボロノイ図（境界）", uiState.settings.showVoronoi) { onToggleVoronoi() }
                 LayerToggleRow("距離サークル（同心円）", uiState.settings.showRadarCircles) { onToggleDistanceCircles() }
+                LayerToggleRow("ズームボタン", uiState.settings.zoomButtonsVisible) {
+                    onSetZoomButtonsVisible(!uiState.settings.zoomButtonsVisible)
+                }
+
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showPinColorModeSheet = true }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("駅アイコンの色", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = when (uiState.settings.stationPinColorMode) {
+                                StationPinColorMode.EKIMEMO_ATTR ->
+                                    if (uiState.attributeColorFallbackActive) {
+                                        "駅メモ属性（データ未取得のためアクセス状態で表示中）"
+                                    } else {
+                                        "駅メモ属性"
+                                    }
+                                StationPinColorMode.ACCESS_STATE -> "アクセス状態"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Text("変更", style = MaterialTheme.typography.labelLarge)
+                }
+                LayerToggleRow(
+                    "アクセス済みエリア塗り",
+                    uiState.settings.voronoiAccessedFillEnabled,
+                ) {
+                    onSetAccessedFillEnabled(!uiState.settings.voronoiAccessedFillEnabled)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showFillColorSheet = true }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    runCatching {
+                                        Color(android.graphics.Color.parseColor(uiState.settings.voronoiAccessedFillColorHex))
+                                    }.getOrDefault(Color(0xFF43A047)).copy(
+                                        alpha = uiState.settings.voronoiAccessedFillOpacity.coerceIn(0f, 1f),
+                                    ),
+                                ),
+                        )
+                        Column {
+                            Text("塗りの色", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${uiState.settings.voronoiAccessedFillColorHex} / " +
+                                    "不透明度 ${(uiState.settings.voronoiAccessedFillOpacity * 100).roundToInt()}%",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Text("変更", style = MaterialTheme.typography.labelLarge)
+                }
 
                 if (uiState.availableEngines.size > 1) {
                     HorizontalDivider()
@@ -529,9 +792,40 @@ fun HomeScreenContent(
                         onToggleShowExtraClosed()
                     }
                 }
+
+                HorizontalDivider()
+                MenuRow(if (isFullscreen) "フルスクリーンを解除" else "フルスクリーン表示") {
+                    showLayersSheet = false
+                    if (isFullscreen) onExitFullscreen() else onEnterFullscreen()
+                }
                 Box(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showPinColorModeSheet) {
+        StationPinColorModeSheet(
+            currentMode = uiState.settings.stationPinColorMode,
+            outlineEnabled = uiState.settings.stationPinAttrAccessOutlineEnabled,
+            attributeDataAvailable = uiState.attributeDataAvailable,
+            onSelectMode = { mode -> onSetPinColorMode(mode) },
+            onOutlineEnabledChange = onSetPinAttrOutlineEnabled,
+            onDismiss = { showPinColorModeSheet = false },
+        )
+    }
+
+    if (showFillColorSheet) {
+        AccessedFillColorSheet(
+            initialColorHex = uiState.settings.voronoiAccessedFillColorHex,
+            initialOpacity = uiState.settings.voronoiAccessedFillOpacity,
+            onColorChange = { hex ->
+                onSetAccessedFillColor(hex, uiState.settings.voronoiAccessedFillOpacity)
+            },
+            onOpacityChange = { opacity ->
+                onSetAccessedFillColor(uiState.settings.voronoiAccessedFillColorHex, opacity)
+            },
+            onDismiss = { showFillColorSheet = false },
+        )
     }
 
     if (showSearchSheet) {
@@ -589,6 +883,89 @@ fun HomeScreenContent(
 }
 
 @Composable
+private fun MenuRow(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodyLarge,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun SmallPill(text: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun OneShotChip(uiState: HomeUiState, onDismiss: () -> Unit) {
+    val fix = uiState.oneShotFix
+    val error = uiState.oneShotError
+    when {
+        error != null -> Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(error, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f, fill = false))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home_close),
+                        contentDescription = "閉じる",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+        fix != null -> {
+            val timeText = remember(fix.timeMs) {
+                SimpleDateFormat("HH:mm:ss", Locale.JAPAN).format(Date(fix.timeMs))
+            }
+            val stale = uiState.oneShotStaleAgeMinutes
+            val label = if (stale != null) {
+                "約${stale}分前の位置 / 精度 ±${fix.accuracyMeters.roundToInt()}m"
+            } else {
+                "現在地 精度 ±${fix.accuracyMeters.roundToInt()}m / $timeText 取得"
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                tonalElevation = 3.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelSmall)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_close),
+                            contentDescription = "現在地表示を閉じる",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One-row status card: state dot + two-line text + icon actions (start keeps its pill). */
+@Composable
 private fun CompactStatusBar(
     uiState: HomeUiState,
     onStart: () -> Unit,
@@ -603,54 +980,102 @@ private fun CompactStatusBar(
         tonalElevation = 4.dp,
         shadowElevation = 4.dp,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val nearest = uiState.tracking.nearestStation
-                val stateLabel = when (uiState.tracking.trackingState) {
-                    TrackingState.Stopped -> "停止中"
-                    TrackingState.Running -> "測位中"
-                    TrackingState.Paused -> "一時停止"
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = nearest?.let {
-                            "最寄り: ${it.station.name} / ${TrackingNotifications.formatDistance(it.distanceMeters)}"
-                        } ?: "moyorie（$stateLabel）",
-                        style = MaterialTheme.typography.titleSmall,
+            val nearest = uiState.tracking.nearestStation
+            val state = uiState.tracking.trackingState
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (state) {
+                            TrackingState.Running -> Color(0xFF2E7D32)
+                            TrackingState.Paused -> Color(0xFFEF6C00)
+                            TrackingState.Stopped -> MaterialTheme.colorScheme.outline
+                        },
                     )
-                    if (nearest != null) {
-                        Text(
-                            text = "$stateLabel ・ ${nearest.station.primaryLineName}",
-                            style = MaterialTheme.typography.labelSmall,
+                    .semantics {
+                        contentDescription = when (state) {
+                            TrackingState.Running -> "測位中"
+                            TrackingState.Paused -> "一時停止中"
+                            TrackingState.Stopped -> "停止中"
+                        }
+                    },
+            )
+            Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
+                Text(
+                    text = when {
+                        nearest != null ->
+                            "${nearest.station.name} / ${TrackingNotifications.formatDistance(nearest.distanceMeters)}"
+                        state == TrackingState.Stopped -> "停止中"
+                        state == TrackingState.Paused -> "一時停止中"
+                        else -> "測位中"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                )
+                Text(
+                    text = when {
+                        nearest != null -> {
+                            val label = if (state == TrackingState.Paused) "一時停止" else "測位中"
+                            "$label ・ ${nearest.station.primaryLineName}"
+                        }
+                        state == TrackingState.Stopped -> "開始して測位"
+                        state == TrackingState.Paused -> "再開して測位"
+                        else -> "最寄り駅を探索中"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                )
+            }
+            IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_home_search),
+                    contentDescription = "駅検索",
+                )
+            }
+            when (state) {
+                TrackingState.Stopped -> Button(onClick = onStart) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home_play),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("開始", modifier = Modifier.padding(start = 4.dp))
+                }
+                TrackingState.Running -> {
+                    IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_pause),
+                            contentDescription = "一時停止",
+                        )
+                    }
+                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_stop),
+                            contentDescription = "測位を終了",
                         )
                     }
                 }
-                OutlinedButton(onClick = onOpenSearch) {
-                    Text("検索")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (uiState.tracking.trackingState) {
-                    TrackingState.Stopped -> Button(onClick = onStart) { Text("開始") }
-                    TrackingState.Running -> {
-                        OutlinedButton(onClick = onPause) { Text("一時停止") }
-                        OutlinedButton(onClick = onStop) { Text("終了") }
+                TrackingState.Paused -> {
+                    IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_play),
+                            contentDescription = "測位を再開",
+                        )
                     }
-                    TrackingState.Paused -> {
-                        Button(onClick = onResume) { Text("再開") }
-                        OutlinedButton(onClick = onStop) { Text("終了") }
+                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_stop),
+                            contentDescription = "測位を終了",
+                        )
                     }
                 }
             }
@@ -658,62 +1083,143 @@ private fun CompactStatusBar(
     }
 }
 
+/**
+ * Google Maps-style control clusters. Top-right: (menu in fullscreen),
+ * layers, compass when rotated. Bottom-right, top to bottom: zoom in,
+ * zoom out, my location, fullscreen. [bottomOffsetPx] is read in the
+ * layout phase so the cluster follows the drawer without recomposing.
+ */
 @Composable
-private fun MapSideControls(
-    camera: MapCameraState,
-    hasTrackOverlay: Boolean,
+private fun MapControls(
+    uiState: HomeUiState,
+    isFullscreen: Boolean,
     onResetNorth: () -> Unit,
     onOpenLayers: () -> Unit,
+    onOpenMenu: () -> Unit,
     onMyLocation: () -> Unit,
     onClearTrack: () -> Unit,
-    modifier: Modifier = Modifier,
+    onZoomBy: (Double) -> Unit,
+    onEnterFullscreen: () -> Unit,
+    bottomOffsetPx: () -> Float,
+    topPaddingDp: Int,
 ) {
-    Box(modifier = modifier) {
-        // Top-right: Layers + Compass (shown only when rotated)
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(start = 12.dp, end = 12.dp, top = topPaddingDp.dp, bottom = 12.dp),
+    ) {
         Column(
             modifier = Modifier.align(Alignment.TopEnd),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            SmallFloatingActionButton(
+            if (isFullscreen) {
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_menu,
+                    contentDescription = "メニュー",
+                    onClick = onOpenMenu,
+                )
+            }
+            MapControlButton(
+                iconRes = R.drawable.ic_home_layers,
+                contentDescription = "地図レイヤー",
                 onClick = onOpenLayers,
-                elevation = FloatingActionButtonDefaults.elevation(4.dp),
-            ) {
-                Text("層", style = MaterialTheme.typography.labelLarge)
-            }
-            if (abs(camera.bearing) > 1.0) {
-                SmallFloatingActionButton(
+            )
+            val bearing = uiState.camera.bearing
+            if (MapCameraLogic.bearingDifference(bearing, 0.0) > 1.0) {
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_compass,
+                    contentDescription = "北向きに戻す",
                     onClick = onResetNorth,
-                    elevation = FloatingActionButtonDefaults.elevation(4.dp),
-                ) {
-                    Text("N", style = MaterialTheme.typography.labelLarge)
-                }
+                    iconModifier = Modifier.graphicsLayer { rotationZ = -bearing.toFloat() },
+                )
             }
-            if (hasTrackOverlay) {
-                SmallFloatingActionButton(
+            if (uiState.showingTrackPoints) {
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_close,
+                    contentDescription = "移動記録の表示を消す",
                     onClick = onClearTrack,
-                    elevation = FloatingActionButtonDefaults.elevation(4.dp),
-                ) {
-                    Text("×", style = MaterialTheme.typography.labelLarge)
-                }
+                )
             }
         }
 
-        // Bottom-right: My Location button
-        SmallFloatingActionButton(
-            onClick = onMyLocation,
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .size(44.dp),
-            elevation = FloatingActionButtonDefaults.elevation(4.dp),
+                .offset {
+                    IntOffset(
+                        0,
+                        -(bottomOffsetPx() + with(density) { 8.dp.toPx() }).roundToInt(),
+                    )
+                },
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.End,
         ) {
-            Text("◎", style = MaterialTheme.typography.titleMedium)
+            if (uiState.settings.zoomButtonsVisible) {
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_add,
+                    contentDescription = "拡大",
+                    onClick = { onZoomBy(HomeMapLogic.ZOOM_STEP) },
+                )
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_remove,
+                    contentDescription = "縮小",
+                    onClick = { onZoomBy(-HomeMapLogic.ZOOM_STEP) },
+                )
+            }
+            SmallFloatingActionButton(
+                onClick = onMyLocation,
+                modifier = Modifier.size(48.dp),
+                elevation = FloatingActionButtonDefaults.elevation(4.dp),
+            ) {
+                if (uiState.oneShotInProgress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home_my_location),
+                        contentDescription = "現在地",
+                    )
+                }
+            }
+            if (!isFullscreen) {
+                MapControlButton(
+                    iconRes = R.drawable.ic_home_fullscreen,
+                    contentDescription = "フルスクリーン表示",
+                    onClick = onEnterFullscreen,
+                )
+            }
         }
     }
 }
 
 @Composable
+private fun MapControlButton(
+    iconRes: Int,
+    contentDescription: String,
+    onClick: () -> Unit,
+    iconModifier: Modifier = Modifier,
+) {
+    SmallFloatingActionButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp),
+        elevation = FloatingActionButtonDefaults.elevation(4.dp),
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            modifier = iconModifier,
+        )
+    }
+}
+
+@Composable
 private fun StationCalloutCard(
+    uiState: HomeUiState,
     station: Station,
     candidates: List<Station>,
     distanceFromGpsMeters: Double?,
@@ -746,11 +1252,24 @@ private fun StationCalloutCard(
                     Text(station.name, style = MaterialTheme.typography.titleMedium)
                     Text(lineLabel, style = MaterialTheme.typography.bodySmall)
                 }
-                TextButton(onClick = onClose) { Text("閉じる") }
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home_close),
+                        contentDescription = "選択を閉じる",
+                    )
+                }
             }
-            val distText = distanceFromGpsMeters?.let { "現在地から ${TrackingNotifications.formatDistance(it)}" } ?: "現在地未取得"
-            val accessText = if (isAccessed) "アクセス済" else "未アクセス"
-            Text("$distText ・ $accessText", style = MaterialTheme.typography.bodySmall)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val distText = distanceFromGpsMeters?.let { "現在地から ${TrackingNotifications.formatDistance(it)}" } ?: "現在地未取得"
+                val accessText = if (isAccessed) "アクセス済" else "未アクセス"
+                Text("$distText ・ $accessText", style = MaterialTheme.typography.bodySmall)
+                if (uiState.settings.stationPinColorMode == StationPinColorMode.EKIMEMO_ATTR) {
+                    AttributeChip(attr = station.ekimemoAttr)
+                }
+            }
 
             if (candidates.size > 1) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -767,6 +1286,33 @@ private fun StationCalloutCard(
                 Button(onClick = onToggleAccess) { Text(if (isAccessed) "記録解除" else "手動記録") }
                 OutlinedButton(onClick = onToggleTarget) { Text(if (isTarget) "指定解除" else "指定駅登録") }
             }
+        }
+    }
+}
+
+/** Attribute chip so colour is never the only carrier of the attribute fact. */
+@Composable
+private fun AttributeChip(attr: EkimemoAttr?) {
+    val (label, color) = when (attr) {
+        EkimemoAttr.ECO -> "eco" to Color(0xFF43A047)
+        EkimemoAttr.HEAT -> "heat" to Color(0xFFE53935)
+        EkimemoAttr.COOL -> "cool" to Color(0xFF1E88E5)
+        EkimemoAttr.UNKNOWN -> "属性 unknown" to Color(0xFF757575)
+        null -> "属性未取得" to Color(0xFF757575)
+    }
+    Surface(shape = RoundedCornerShape(10.dp), color = color.copy(alpha = 0.16f)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+            Text(label, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -857,5 +1403,48 @@ private fun HomeScreenPreview() {
             onSelectStation = {}, onClearSelection = {}, onToggleManualAccess = {}, onToggleTarget = {},
             onSearchQueryChanged = {},
         )
+    }
+}
+
+/**
+ * Nested-scroll bridge between the nearby-station list and the drawer.
+ * Foundation 1.12 has no public AnchoredDraggableNestedScrollConnection,
+ * so this forwards scroll/fling deltas to the drawer's
+ * [AnchoredDraggableState.dispatchRawDelta] / settle, mirroring the
+ * behaviour of the internal connection: scrolling up expands the drawer
+ * before the list scrolls, scrolling down at the top of the list
+ * collapses it. Drawer offset grows downwards (0 = expanded).
+ */
+private class DrawerNestedScrollConnection(
+    private val state: AnchoredDraggableState<BottomSheetStage>,
+) : NestedScrollConnection {
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        val delta = available.y
+        return if (delta < 0f) {
+            Offset(0f, state.dispatchRawDelta(delta))
+        } else {
+            Offset.Zero
+        }
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = Offset(0f, state.dispatchRawDelta(available.y))
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        val offset = state.offset
+        return if (available.y < 0f && offset.isFinite() && offset > state.anchors.minPosition()) {
+            state.settle(available.y)
+            available
+        } else {
+            Velocity.Zero
+        }
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        state.settle(available.y)
+        return available
     }
 }

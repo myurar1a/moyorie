@@ -1,8 +1,11 @@
 package io.github.myurar1a.moyorie.core.map
 
 import io.github.myurar1a.moyorie.core.model.BoundingBox
+import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.GeoPoint
+import io.github.myurar1a.moyorie.core.model.LineKind
 import io.github.myurar1a.moyorie.core.model.Station
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
 import io.github.myurar1a.moyorie.core.model.VoronoiCell
 
 /**
@@ -56,13 +59,27 @@ data class MapStationPin(
     val kind: StationPinKind,
     val isNearest: Boolean = false,
     val isSelected: Boolean = false,
-)
+    /** Station-memory attribute for [StationPinColorMode.EKIMEMO_ATTR]; null = not imported. */
+    val ekimemoAttr: EkimemoAttr? = null,
+    /**
+     * Access/designated state kept separately from [kind]: [kind] collapses
+     * them (TARGET wins over ACCESSED), but attribute-mode colouring needs
+     * both (fill = attribute, alpha/outline = accessed, ring = designated).
+     */
+    val isAccessed: Boolean = false,
+    val isDesignated: Boolean = false,
+) {
+    val isDeleted: Boolean
+        get() = kind == StationPinKind.ARCHIVED_ACCESSED || kind == StationPinKind.EXTRA_CLOSED
+}
 
 data class MapLineSegment(
     val lineId: String,
     val encodedCoords: String,
     val colorHex: String?,
     val isExtra: Boolean,
+    /** JR lines render as the black/white railway map symbol, Shinkansen green. */
+    val lineKind: LineKind = LineKind.OTHER,
 )
 
 data class UserLocationMarker(
@@ -85,10 +102,27 @@ data class MapOverlayPayload(
     val voronoiCells: List<VoronoiCell> = emptyList(),
     val trackPoints: List<GeoPoint> = emptyList(),
     val showLinePolylines: Boolean = true,
+    /** Voronoi boundary lines. Cells are also generated when only the accessed fill is on. */
     val showVoronoi: Boolean = true,
     val showDistanceCircles: Boolean = false,
     val distanceCircleIntervalMeters: Int = 500,
     val distanceCircleCount: Int = 3,
+    /**
+     * Effective pin colour mode. Callers resolve the attribute-data fallback
+     * (EKIMEMO_ATTR with no imported attributes -> ACCESS_STATE) before
+     * building the payload, so renderers never second-guess it.
+     */
+    val pinColorMode: StationPinColorMode = StationPinColorMode.ACCESS_STATE,
+    val stationPinAttrAccessOutlineEnabled: Boolean = true,
+    /** Accessed-area (Voronoi cell) fill; boundary emphasis marks nearest/selected. */
+    val voronoiAccessedFillEnabled: Boolean = false,
+    val voronoiAccessedFillColorHex: String = "#43A047",
+    val voronoiAccessedFillOpacity: Float = 0.18f,
+    /**
+     * Accessed station ids intersecting the rendered cells. Empty when the
+     * fill is off, so access changes do not churn the payload diff then.
+     */
+    val accessedStationIds: Set<String> = emptySet(),
 ) {
     companion object {
         const val DEFAULT_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/styles/liberty"
@@ -114,6 +148,12 @@ data class MapCallbacks(
     val onCameraMoved: (MapCameraState, BoundingBox?) -> Unit = { _, _ -> },
     /** A real user gesture (pan/pinch/rotate) started; this is what ends follow mode. */
     val onUserCameraGesture: () -> Unit = {},
+    /**
+     * Live bearing while the camera is moving (not only at idle), so the
+     * compass button can appear/reset during a rotation gesture. Renderers
+     * throttle to meaningful changes; this must not trigger data refreshes.
+     */
+    val onBearingChanged: (Double) -> Unit = {},
     val onClusterTapped: (MapClusterSelection) -> Unit = {},
     /** Map style failed to load; renderer already fell back where possible. */
     val onStyleLoadFailed: (String) -> Unit = {},
@@ -123,6 +163,8 @@ fun Station.toMapPin(
     kind: StationPinKind,
     isNearest: Boolean,
     isSelected: Boolean = false,
+    isAccessed: Boolean = kind == StationPinKind.ACCESSED,
+    isDesignated: Boolean = kind == StationPinKind.TARGET,
 ): MapStationPin = MapStationPin(
     stationId = stationId,
     name = name,
@@ -132,4 +174,7 @@ fun Station.toMapPin(
     kind = kind,
     isNearest = isNearest,
     isSelected = isSelected,
+    ekimemoAttr = ekimemoAttr,
+    isAccessed = isAccessed,
+    isDesignated = isDesignated,
 )

@@ -50,6 +50,48 @@ enum class HudAnchorEdge {
     END,
 }
 
+/** Re-notification while staying at the same nearest station. */
+@Serializable
+enum class ReNotifyMode {
+    OFF,
+    FIXED,
+    RANDOM,
+}
+
+/** Vibration pattern played on station access / nearest-station change. */
+@Serializable
+enum class VibrationPattern {
+    NONE,
+    SHORT,
+    DOUBLE,
+    LONG,
+    TRIPLE,
+}
+
+/** How station pin fill colors are chosen on the map. */
+@Serializable
+enum class StationPinColorMode {
+    /** Legacy encoding: fill color = access state. */
+    ACCESS_STATE,
+
+    /** Fill color = Ekimemo attribute; access state = opacity + outline. */
+    EKIMEMO_ATTR,
+}
+
+/**
+ * Ekimemo station attribute, imported for display purposes only
+ * (no game-logic use). `null` on [Station.ekimemoAttr] means the
+ * attribute is absent upstream (extra dataset / not yet migrated),
+ * while [UNKNOWN] is an explicit upstream `unknown` value.
+ */
+@Serializable
+enum class EkimemoAttr {
+    ECO,
+    HEAT,
+    COOL,
+    UNKNOWN,
+}
+
 @Serializable
 enum class AccessSource(val code: Int) {
     AUTO(0),
@@ -116,6 +158,25 @@ data class AppSettings(
     val miniHudTapAction: MiniHudTapAction = MiniHudTapAction.OPEN_APP,
     val suppressWhenTargetAppForeground: Boolean = true,
     val targetAppPackages: Set<String> = emptySet(),
+    // UX redesign (defaults tuned for an Ekimemo support app).
+    // Re-notification while the same station stays nearest: FIXED repeats
+    // every [reNotifyFixedMinutes]; RANDOM picks a fresh interval in
+    // [reNotifyRandomMinMinutes, reNotifyRandomMaxMinutes] each time.
+    val reNotifyMode: ReNotifyMode = ReNotifyMode.FIXED,
+    val reNotifyFixedMinutes: Int = 5,
+    val reNotifyRandomMinMinutes: Int = 3,
+    val reNotifyRandomMaxMinutes: Int = 8,
+    val reNotifyWithBannerAndTts: Boolean = false,
+    val vibrationPattern: VibrationPattern = VibrationPattern.DOUBLE,
+    val stationPinColorMode: StationPinColorMode = StationPinColorMode.EKIMEMO_ATTR,
+    val stationPinAttrAccessOutlineEnabled: Boolean = true,
+    val voronoiAccessedFillEnabled: Boolean = false,
+    val voronoiAccessedFillColorHex: String = "#43A047",
+    val voronoiAccessedFillOpacity: Float = 0.18f,
+    val fullscreenAutoInMultiWindow: Boolean = true,
+    val zoomButtonsVisible: Boolean = true,
+    /** When true, track-log min interval follows [minIntervalMs]. */
+    val trackLogSyncIntervalWithLocation: Boolean = false,
     // Privilege (used only in privileged variants)
     val privilegeBackend: PrivilegeBackend = PrivilegeBackend.AUTO,
     val autoStartOnBoot: Boolean = false,

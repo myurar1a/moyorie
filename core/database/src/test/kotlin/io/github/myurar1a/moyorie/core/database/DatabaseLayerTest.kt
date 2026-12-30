@@ -27,6 +27,7 @@ import io.github.myurar1a.moyorie.core.engine.StationSearchNormalizer
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.DbMetadata
+import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.HudAnchorEdge
 import io.github.myurar1a.moyorie.core.model.Station
 import io.github.myurar1a.moyorie.core.model.TrackingState
@@ -133,7 +134,7 @@ class DatabaseLayerTest {
             cursor.use {
                 assertTrue(it.moveToFirst())
                 val dbHash = it.getString(0)
-                val schemaFile = File("schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/2.json")
+                val schemaFile = File("schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/3.json")
                 if (schemaFile.isFile) {
                     val schemaJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject
                     val expectedHash = schemaJson["database"]!!.jsonObject["identityHash"]!!.jsonPrimitive.content
@@ -681,15 +682,22 @@ class DatabaseLayerTest {
         }
     }
 
-    @Test
-    fun stationDatabaseMigratesV1ToV2PreservingData() = runTest {
-        val dbDir = tempFolder.newFolder("migration_dbs")
-        val stationFile = File(dbDir, "station.db")
-        // Build a v1 database from the exported v1 schema SQL.
+    /**
+     * Builds a legacy station.db from the exported schema SQL of
+     * [schemaVersion], with one line and one station row given as raw
+     * VALUES tuples matching that version's column count.
+     */
+    private fun buildLegacyStationDb(
+        stationFile: File,
+        schemaVersion: Int,
+        lineValuesSql: String,
+        stationValuesSql: String,
+    ) {
         val schemaFile = File(
-            "schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/1.json",
+            "schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/" +
+                "$schemaVersion.json",
         )
-        assertTrue("v1 schema must exist for migration test", schemaFile.isFile)
+        assertTrue("v$schemaVersion schema must exist for migration test", schemaFile.isFile)
         val schemaJson = Json.parseToJsonElement(schemaFile.readText()).jsonObject
         val databaseJson = schemaJson["database"]!!.jsonObject
         val identityHash = databaseJson["identityHash"]!!.jsonPrimitive.content
@@ -721,19 +729,28 @@ class DatabaseLayerTest {
                 arrayOf(identityHash),
             )
             sqlite.execSQL(
-                "INSERT INTO db_metadata VALUES (1, 'v1', NULL, 'repo', 'CC BY-SA 4.0', 1, 0, 1, 1)",
+                "INSERT INTO db_metadata VALUES (1, 'v$schemaVersion', NULL, 'repo', " +
+                    "'CC BY-SA 4.0', 1, 0, 1, 1)",
             )
-            sqlite.execSQL(
-                "INSERT INTO lines VALUES ('1', '11101', 'JR函館本線', 'はこだてほんせん', NULL, NULL, 1, 1, 0)",
-            )
-            sqlite.execSQL(
-                "INSERT INTO stations VALUES ('1', '1110101', NULL, '函館', 'はこだて', " +
-                    "'函館 はこだて', 41.77, 140.72, 1, 1, 0, '1', 'JR函館本線', 1)",
-            )
-            sqlite.version = 1
+            sqlite.execSQL("INSERT INTO lines VALUES ($lineValuesSql)")
+            sqlite.execSQL("INSERT INTO stations VALUES ($stationValuesSql)")
+            sqlite.version = schemaVersion
         } finally {
             sqlite.close()
         }
+    }
+
+    @Test
+    fun stationDatabaseMigratesV1ToV2PreservingData() = runTest {
+        val dbDir = tempFolder.newFolder("migration_dbs")
+        val stationFile = File(dbDir, "station.db")
+        buildLegacyStationDb(
+            stationFile = stationFile,
+            schemaVersion = 1,
+            lineValuesSql = "'1', '11101', 'JR函館本線', 'はこだてほんせん', NULL, NULL, 1, 1, 0",
+            stationValuesSql = "'1', '1110101', NULL, '函館', 'はこだて', " +
+                "'函館 はこだて', 41.77, 140.72, 1, 1, 0, '1', 'JR函館本線', 1",
+        )
 
         val holder = StationDatabaseHolder(context, dbFile = stationFile)
         try {
@@ -742,6 +759,67 @@ class DatabaseLayerTest {
             assertEquals("JR函館本線", lines.first().name)
             assertNull(lines.first().nameFormal)
             assertEquals("v1", holder.withReadLockSuspend { it.getMetadata()?.versionTag })
+            // v1 -> v3 chain also adds ekimemo_attr as NULL (not imported).
+            val stations = holder.withReadLockSuspend { it.getAllStations() }
+            assertEquals(1, stations.size)
+            assertNull(stations.first().ekimemoAttr)
+            assertNull(stations.first().toDomain().ekimemoAttr)
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun stationDatabaseMigratesV2ToV3AddingNullEkimemoAttrAndCoverage() = runTest {
+        val dbDir = tempFolder.newFolder("migration_v3_dbs")
+        val stationFile = File(dbDir, "station.db")
+        buildLegacyStationDb(
+            stationFile = stationFile,
+            schemaVersion = 2,
+            lineValuesSql = "'1', '11101', 'JR函館本線', 'はこだてほんせん', NULL, NULL, " +
+                "1, 1, 0, '函館本線'",
+            stationValuesSql = "'1', '1110101', NULL, '函館', 'はこだて', " +
+                "'函館 はこだて', 41.77, 140.72, 1, 1, 0, '1', 'JR函館本線', 1",
+        )
+
+        val holder = StationDatabaseHolder(context, dbFile = stationFile)
+        try {
+            val stations = holder.withReadLockSuspend { it.getAllStations() }
+            assertEquals(1, stations.size)
+            assertEquals("函館", stations.first().name)
+            assertNull(stations.first().ekimemoAttr)
+
+            // Migrated database: zero attribute coverage, so the UI may
+            // offer an explicit same-version re-fetch.
+            val coverage = holder.getEkimemoAttrCoverage()
+            assertEquals(1, coverage.activeStationCount)
+            assertEquals(0, coverage.attributedStationCount)
+            assertFalse(coverage.hasAnyAttr)
+            assertTrue(coverage.needsSameVersionRefetch)
+            assertEquals(0.0, coverage.coverageRatio, 0.0)
+
+            // After a rebuild populates the attribute, coverage is full and
+            // the domain mapping round-trips the enum.
+            holder.withReadLockSuspend { dao ->
+                dao.insertStations(listOf(stations.first().copy(ekimemoAttr = "ECO")))
+            }
+            val updated = holder.getEkimemoAttrCoverage()
+            assertEquals(1, updated.attributedStationCount)
+            assertTrue(updated.hasAnyAttr)
+            assertFalse(updated.needsSameVersionRefetch)
+            assertEquals(1.0, updated.coverageRatio, 0.0)
+            assertEquals(
+                EkimemoAttr.ECO,
+                holder.withReadLockSuspend { it.getAllStations() }.first().toDomain().ekimemoAttr,
+            )
+
+            // Unrecognized stored values degrade to null, never crash.
+            holder.withReadLockSuspend { dao ->
+                dao.insertStations(listOf(stations.first().copy(ekimemoAttr = "FUTURE")))
+            }
+            assertNull(
+                holder.withReadLockSuspend { it.getAllStations() }.first().toDomain().ekimemoAttr,
+            )
         } finally {
             holder.close()
         }

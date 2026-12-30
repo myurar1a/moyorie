@@ -49,11 +49,15 @@ import io.github.myurar1a.moyorie.core.map.MapCameraLogic
 import io.github.myurar1a.moyorie.core.map.MapCameraState
 import io.github.myurar1a.moyorie.core.map.MapGeoJsonBuilder
 import io.github.myurar1a.moyorie.core.map.MapOverlayPayload
+import io.github.myurar1a.moyorie.core.map.MapPayloadDiff
+import io.github.myurar1a.moyorie.core.map.VoronoiBoundaryRole
+import io.github.myurar1a.moyorie.core.map.VoronoiCellStyleResolver
 import io.github.myurar1a.moyorie.core.map.MapRenderer
 import io.github.myurar1a.moyorie.core.map.MiniMapLifecycleBridge
 import io.github.myurar1a.moyorie.core.map.MiniMapViewAdapter
 import io.github.myurar1a.moyorie.core.map.StationPinKind
 import io.github.myurar1a.moyorie.core.model.BoundingBox
+import io.github.myurar1a.moyorie.core.model.LineKind
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -222,6 +226,16 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                             }
                         }
                         gMap.setOnCameraIdleListener { reportCameraIdle(gMap) }
+                        var lastReportedBearing = gMap.cameraPosition.bearing.toDouble()
+                        gMap.setOnCameraMoveListener {
+                            val bearing = gMap.cameraPosition.bearing.toDouble()
+                            if (MapCameraLogic.bearingDifference(bearing, lastReportedBearing) >
+                                MapCameraLogic.BEARING_EPSILON_DEG
+                            ) {
+                                lastReportedBearing = bearing
+                                latestCallbacks.onBearingChanged(bearing)
+                            }
+                        }
                         gMap.setOnMapClickListener { latLng ->
                             val cluster = MapGeoJsonBuilder.resolveTappedCluster(
                                 tapLat = latLng.latitude,
@@ -302,60 +316,107 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         pinObjects: MutableList<Circle>,
         userObjects: MutableList<Circle>,
     ) {
-        // 2. Railway polylines
-        if (previous == null ||
-            previous.lineSegments != payload.lineSegments ||
-            previous.showLinePolylines != payload.showLinePolylines ||
-            previous.isDarkTheme != payload.isDarkTheme
-        ) {
+        // 2. Railway polylines. JR is the black/white map symbol (black
+        // outline, white band, black dashes), Shinkansen green, other lines
+        // keep their colour, extra (closed) lines stay grey dashed.
+        val diff = MapPayloadDiff.diff(previous, payload)
+        if (diff.lines) {
             lineObjects.forEach { it.remove() }
             lineObjects.clear()
             if (payload.showLinePolylines) {
                 val dashPattern = listOf(Dash(14f), Gap(10f))
+                val jrDashPattern = listOf(Dash(16f), Gap(16f))
                 for (seg in payload.lineSegments) {
                     val pts = PolylineCodec.decode(seg.encodedCoords)
                         .filter { it.lat.isFinite() && it.lng.isFinite() && it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }
                     if (pts.size < 2) continue
+                    val latLngs = pts.map { LatLng(it.lat, it.lng) }
                     // resolveLineColor only returns validated #RRGGBB or a
                     // fallback, so parseColor cannot throw here.
-                    val color = Color.parseColor(
-                        MapGeoJsonBuilder.resolveLineColor(seg.colorHex, payload.isDarkTheme, seg.isExtra),
-                    )
-                    val opts = PolylineOptions()
-                        .addAll(pts.map { LatLng(it.lat, it.lng) })
-                        .color(color)
-                        .width(if (seg.isExtra) 5f else 7f)
-                    if (seg.isExtra) opts.pattern(dashPattern)
-                    lineObjects.add(gMap.addPolyline(opts))
+                    val color = Color.parseColor(MapGeoJsonBuilder.resolveLineColor(seg, payload.isDarkTheme))
+                    when {
+                        seg.isExtra -> lineObjects.add(
+                            gMap.addPolyline(
+                                PolylineOptions().addAll(latLngs).color(color).width(5f).pattern(dashPattern),
+                            ),
+                        )
+                        seg.lineKind == LineKind.JR -> {
+                            lineObjects.add(
+                                gMap.addPolyline(
+                                    PolylineOptions().addAll(latLngs)
+                                        .color(Color.parseColor(MapGeoJsonBuilder.JR_OUTLINE_HEX)).width(11f),
+                                ),
+                            )
+                            lineObjects.add(
+                                gMap.addPolyline(
+                                    PolylineOptions().addAll(latLngs)
+                                        .color(Color.parseColor(MapGeoJsonBuilder.JR_CASING_HEX)).width(8.5f),
+                                ),
+                            )
+                            lineObjects.add(
+                                gMap.addPolyline(
+                                    PolylineOptions().addAll(latLngs)
+                                        .color(color).width(8.5f).pattern(jrDashPattern),
+                                ),
+                            )
+                        }
+                        seg.lineKind == LineKind.SHINKANSEN -> lineObjects.add(
+                            gMap.addPolyline(
+                                PolylineOptions().addAll(latLngs).color(color).width(9f),
+                            ),
+                        )
+                        else -> lineObjects.add(
+                            gMap.addPolyline(
+                                PolylineOptions().addAll(latLngs).color(color).width(7f),
+                            ),
+                        )
+                    }
                 }
             }
         }
 
-        // 3. Voronoi cells (selected cyan/teal vs GPS nearest amber/orange)
-        if (previous == null ||
-            previous.voronoiCells != payload.voronoiCells ||
-            previous.nearestStationId != payload.nearestStationId ||
-            previous.selectedStationId != payload.selectedStationId ||
-            previous.showVoronoi != payload.showVoronoi
-        ) {
+        // 3. Voronoi cells: accessed fill (boundary-emphasis scheme) plus
+        // nearest/selected tint or boundary, resolved by the shared
+        // VoronoiCellStyleResolver so both engines agree.
+        if (diff.voronoi) {
             voronoiObjects.forEach { it.remove() }
             voronoiObjects.clear()
-            if (payload.showVoronoi) {
+            val cellsVisible = payload.showVoronoi || payload.voronoiAccessedFillEnabled
+            if (cellsVisible) {
                 for (cell in payload.voronoiCells) {
                     if (cell.polygon.size < 3 || cell.polygon.any { !it.lat.isFinite() || !it.lng.isFinite() }) continue
-                    val isSelected = payload.selectedStationId != null && payload.selectedStationId in cell.seed.memberStationIds
-                    val isNearest = !isSelected && payload.nearestStationId != null && payload.nearestStationId in cell.seed.memberStationIds
-                    val fill = when {
-                        isSelected -> Color.argb(56, 0, 172, 193)
-                        isNearest -> Color.argb(42, 255, 143, 0)
-                        else -> Color.TRANSPARENT
+                    val style = VoronoiCellStyleResolver.resolve(
+                        cell = cell,
+                        nearestStationId = payload.nearestStationId,
+                        selectedStationId = payload.selectedStationId,
+                        accessedStationIds = payload.accessedStationIds,
+                        accessedFillEnabled = payload.voronoiAccessedFillEnabled,
+                        accessedFillColorHex = payload.voronoiAccessedFillColorHex,
+                        accessedFillOpacity = payload.voronoiAccessedFillOpacity,
+                    )
+                    val fill = style.fillColorHex?.let { hex ->
+                        val rgb = Color.parseColor(hex)
+                        Color.argb(
+                            (style.fillOpacity.coerceIn(0f, 1f) * 255).toInt(),
+                            Color.red(rgb), Color.green(rgb), Color.blue(rgb),
+                        )
+                    } ?: Color.TRANSPARENT
+                    val (strokeColor, strokeWidth) = when (style.boundaryRole) {
+                        VoronoiBoundaryRole.SELECTED -> Color.parseColor("#00ACC1") to 6f
+                        VoronoiBoundaryRole.NEAREST -> Color.parseColor("#FF6F00") to 6f
+                        VoronoiBoundaryRole.NONE ->
+                            if (payload.showVoronoi) {
+                                Color.argb(153, 96, 125, 139) to 2.5f
+                            } else {
+                                Color.TRANSPARENT to 0f
+                            }
                     }
                     voronoiObjects.add(
                         gMap.addPolygon(
                             PolygonOptions()
                                 .addAll(cell.polygon.map { LatLng(it.lat, it.lng) })
-                                .strokeColor(Color.parseColor("#607D8B"))
-                                .strokeWidth(2.5f)
+                                .strokeColor(strokeColor)
+                                .strokeWidth(strokeWidth)
                                 .fillColor(fill),
                         ),
                     )
@@ -364,7 +425,7 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         }
 
         // 4. Track log
-        if (previous == null || previous.trackPoints != payload.trackPoints) {
+        if (diff.track) {
             trackObjects.forEach { it.remove() }
             trackObjects.clear()
             val validTrack = payload.trackPoints.filter {
@@ -383,12 +444,7 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         }
 
         // 5. Distance circles (interval * count)
-        if (previous == null ||
-            previous.userLocation != payload.userLocation ||
-            previous.showDistanceCircles != payload.showDistanceCircles ||
-            previous.distanceCircleIntervalMeters != payload.distanceCircleIntervalMeters ||
-            previous.distanceCircleCount != payload.distanceCircleCount
-        ) {
+        if (diff.radar) {
             radarObjects.forEach { it.remove() }
             radarObjects.clear()
             if (payload.showDistanceCircles) {
@@ -414,38 +470,57 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
             }
         }
 
-        // 6. Station pins
-        if (previous == null ||
-            previous.pins != payload.pins ||
-            previous.isDarkTheme != payload.isDarkTheme
-        ) {
+        // 6. Station pins, styled by the shared StationPinStyleResolver
+        // (attribute fill / accessed alpha+outline / designated ring).
+        if (diff.pins) {
             pinObjects.forEach { it.remove() }
             pinObjects.clear()
             for (pin in payload.pins) {
                 if (!pin.lat.isFinite() || !pin.lng.isFinite() || pin.lat !in -90.0..90.0 || pin.lng !in -180.0..180.0) continue
-                val fill = Color.parseColor(MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, pin.isSelected, payload.isDarkTheme))
-                val stroke = if (pin.kind == StationPinKind.EXTRA_CLOSED) Color.parseColor("#607D8B") else Color.WHITE
-                val radiusMeters = when {
+                val style = MapGeoJsonBuilder.pinStyle(
+                    pin, payload.pinColorMode, payload.stationPinAttrAccessOutlineEnabled,
+                )
+                val baseRadiusMeters = when {
                     pin.isSelected -> 60.0
                     pin.isNearest -> 55.0
                     pin.kind == StationPinKind.TARGET -> 45.0
+                    pin.isDeleted -> 26.0
                     else -> 32.0
                 }
+                val radiusMeters = baseRadiusMeters * style.radiusScale
+                val center = LatLng(pin.lat, pin.lng)
+                style.ringArgb?.let { ringArgb ->
+                    pinObjects.add(
+                        gMap.addCircle(
+                            CircleOptions()
+                                .center(center)
+                                .radius(radiusMeters * 1.55)
+                                .fillColor(Color.TRANSPARENT)
+                                .strokeColor(ringArgb.toInt())
+                                .strokeWidth(4f),
+                        ),
+                    )
+                }
+                val fillArgb = style.fillArgb.toInt()
+                val fill = Color.argb(
+                    (style.alpha.coerceIn(0f, 1f) * Color.alpha(fillArgb)).toInt(),
+                    Color.red(fillArgb), Color.green(fillArgb), Color.blue(fillArgb),
+                )
                 pinObjects.add(
                     gMap.addCircle(
                         CircleOptions()
-                            .center(LatLng(pin.lat, pin.lng))
+                            .center(center)
                             .radius(radiusMeters)
                             .fillColor(fill)
-                            .strokeColor(stroke)
-                            .strokeWidth(2f),
+                            .strokeColor(style.strokeArgb.toInt())
+                            .strokeWidth(style.strokeWidthPx.coerceAtLeast(1f) * 1.6f),
                     ),
                 )
             }
         }
 
         // 7. User location blue dot + accuracy circle
-        if (previous == null || previous.userLocation != payload.userLocation) {
+        if (diff.userLocation) {
             userObjects.forEach { it.remove() }
             userObjects.clear()
             payload.userLocation?.let { user ->

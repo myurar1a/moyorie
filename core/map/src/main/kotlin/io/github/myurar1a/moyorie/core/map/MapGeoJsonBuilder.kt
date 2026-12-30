@@ -3,6 +3,10 @@ package io.github.myurar1a.moyorie.core.map
 import io.github.myurar1a.moyorie.core.engine.PolylineCodec
 import io.github.myurar1a.moyorie.core.engine.SimpleApproxDistanceCalculator
 import io.github.myurar1a.moyorie.core.model.GeoPoint
+import io.github.myurar1a.moyorie.core.model.LineKind
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
+import io.github.myurar1a.moyorie.core.model.StationPinStyle
+import io.github.myurar1a.moyorie.core.model.StationPinStyleResolver
 import io.github.myurar1a.moyorie.core.model.VoronoiCell
 import kotlin.math.PI
 import kotlin.math.cos
@@ -14,10 +18,31 @@ import kotlin.math.sin
 object MapGeoJsonBuilder {
     const val EMPTY_COLLECTION = """{"type":"FeatureCollection","features":[]}"""
 
+    /** JR dash colour; the white band underneath comes from the casing layer. */
+    const val JR_LINE_HEX = "#212121"
+    const val JR_CASING_HEX = "#FFFFFF"
+    const val JR_OUTLINE_HEX = "#424242"
+    const val SHINKANSEN_LINE_HEX = "#2E7D32"
+    const val SHINKANSEN_LINE_DARK_HEX = "#66BB6A"
+
     fun resolveLineColor(colorHex: String?, isDarkTheme: Boolean, isExtra: Boolean): String {
         if (isExtra) return if (isDarkTheme) "#78909C" else "#90A4AE"
         if (colorHex != null && HEX_COLOR_REGEX.matches(colorHex)) return colorHex
         return if (isDarkTheme) MapOverlayPayload.FALLBACK_LINE_DARK else MapOverlayPayload.FALLBACK_LINE_LIGHT
+    }
+
+    /**
+     * Line colour by kind: JR is the black/white railway map symbol (black
+     * dashes over a white casing, drawn by the renderers), Shinkansen is
+     * green, everything else keeps its line colour. Extra (closed) lines
+     * stay grey regardless of kind, per docs/04.
+     */
+    fun resolveLineColor(segment: MapLineSegment, isDarkTheme: Boolean): String = when {
+        segment.isExtra -> resolveLineColor(segment.colorHex, isDarkTheme, isExtra = true)
+        segment.lineKind == LineKind.JR -> JR_LINE_HEX
+        segment.lineKind == LineKind.SHINKANSEN ->
+            if (isDarkTheme) SHINKANSEN_LINE_DARK_HEX else SHINKANSEN_LINE_HEX
+        else -> resolveLineColor(segment.colorHex, isDarkTheme, isExtra = false)
     }
 
     fun buildLinesGeoJson(
@@ -35,8 +60,8 @@ object MapGeoJsonBuilder {
                 if (points.size < 2) continue
                 if (!first) append(',')
                 first = false
-                val color = resolveLineColor(seg.colorHex, isDarkTheme, seg.isExtra)
-                append("""{"type":"Feature","properties":{"lineId":"${esc(seg.lineId)}","color":"${esc(color)}"},"geometry":{"type":"LineString","coordinates":[""")
+                val color = resolveLineColor(seg, isDarkTheme)
+                append("""{"type":"Feature","properties":{"lineId":"${esc(seg.lineId)}","color":"${esc(color)}","kind":"${seg.lineKind.name}"},"geometry":{"type":"LineString","coordinates":[""")
                 appendCoords(points)
                 append("]}}")
             }
@@ -45,15 +70,25 @@ object MapGeoJsonBuilder {
     }
 
     /**
-     * Highlights Voronoi cells by role:
-     * - `"selected"`: user-tapped station (cyan/teal)
-     * - `"nearest"`: real GPS nearest station (amber/orange)
-     * - `"none"`: normal unhighlighted cell
+     * Voronoi cells with data-driven fill/boundary properties.
+     *
+     * Fill role and boundary role are resolved separately
+     * ([VoronoiCellStyleResolver]): with the accessed fill on, an accessed
+     * nearest/selected cell keeps the user's fill colour and is marked by a
+     * thick orange/cyan boundary instead (boundary-emphasis scheme).
+     * [showBoundary] controls the normal cell borders; the nearest/selected
+     * emphasis boundary is drawn even when borders are off, as long as cells
+     * exist (fill-only mode).
      */
     fun buildVoronoiGeoJson(
         cells: List<VoronoiCell>,
         nearestStationId: String?,
         selectedStationId: String? = null,
+        accessedStationIds: Set<String> = emptySet(),
+        accessedFillEnabled: Boolean = false,
+        accessedFillColorHex: String = VoronoiCellStyleResolver.DEFAULT_ACCESSED_FILL_HEX,
+        accessedFillOpacity: Float = 0.18f,
+        showBoundary: Boolean = true,
     ): String {
         if (cells.isEmpty()) return EMPTY_COLLECTION
         return buildString {
@@ -63,18 +98,42 @@ object MapGeoJsonBuilder {
                 if (cell.polygon.size < 3 || cell.polygon.any { !it.isValid() }) continue
                 if (!first) append(',')
                 first = false
-                val role = when {
-                    selectedStationId != null && selectedStationId in cell.seed.memberStationIds -> "selected"
-                    nearestStationId != null && nearestStationId in cell.seed.memberStationIds -> "nearest"
-                    else -> "none"
+                val style = VoronoiCellStyleResolver.resolve(
+                    cell = cell,
+                    nearestStationId = nearestStationId,
+                    selectedStationId = selectedStationId,
+                    accessedStationIds = accessedStationIds,
+                    accessedFillEnabled = accessedFillEnabled,
+                    accessedFillColorHex = accessedFillColorHex,
+                    accessedFillOpacity = accessedFillOpacity,
+                )
+                val role = style.fillRole.name.lowercase()
+                val isNearest = style.boundaryRole == VoronoiBoundaryRole.NEAREST
+                val fillColor = style.fillColorHex ?: "#000000"
+                val boundaryColor = when (style.boundaryRole) {
+                    VoronoiBoundaryRole.SELECTED -> "#00ACC1"
+                    VoronoiBoundaryRole.NEAREST -> "#FF6F00"
+                    VoronoiBoundaryRole.NONE -> "#607D8B"
                 }
-                val isNearest = role == "nearest"
+                val boundaryWidth = when (style.boundaryRole) {
+                    VoronoiBoundaryRole.SELECTED, VoronoiBoundaryRole.NEAREST -> 3.0
+                    VoronoiBoundaryRole.NONE -> if (showBoundary) 1.2 else 0.0
+                }
+                val boundaryOpacity = when (style.boundaryRole) {
+                    VoronoiBoundaryRole.SELECTED, VoronoiBoundaryRole.NEAREST -> 0.95
+                    VoronoiBoundaryRole.NONE -> if (showBoundary) 0.6 else 0.0
+                }
                 val closed = if (cell.polygon.first() == cell.polygon.last()) {
                     cell.polygon
                 } else {
                     cell.polygon + cell.polygon.first()
                 }
-                append("""{"type":"Feature","properties":{"clusterId":${cell.seed.clusterId},"role":"$role","isNearest":$isNearest},"geometry":{"type":"Polygon","coordinates":[[""")
+                append(
+                    """{"type":"Feature","properties":{"clusterId":${cell.seed.clusterId},"role":"$role","isNearest":$isNearest,""" +
+                        """"fillColor":"$fillColor","fillOpacity":${style.fillOpacity},""" +
+                        """"boundaryColor":"$boundaryColor","boundaryWidth":$boundaryWidth,"boundaryOpacity":$boundaryOpacity},""" +
+                        """"geometry":{"type":"Polygon","coordinates":[[""",
+                )
                 appendCoords(closed)
                 append("]]}}")
             }
@@ -136,30 +195,67 @@ object MapGeoJsonBuilder {
         return """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[${user.point.lng},${user.point.lat}]}}]}"""
     }
 
-    fun buildPinsGeoJson(pins: List<MapStationPin>, isDarkTheme: Boolean): String {
+    /**
+     * Resolves a pin's drawing style through the shared
+     * [StationPinStyleResolver] (core/model), so MapLibre, Google Maps and
+     * the mini radar all colour stations identically in both colour modes.
+     */
+    fun pinStyle(
+        pin: MapStationPin,
+        mode: StationPinColorMode,
+        outlineEnabled: Boolean,
+    ): StationPinStyle = StationPinStyleResolver.resolve(
+        mode = mode,
+        attr = pin.ekimemoAttr,
+        accessed = pin.isAccessed || pin.kind == StationPinKind.ACCESSED,
+        designated = pin.isDesignated || pin.kind == StationPinKind.TARGET,
+        nearest = pin.isNearest,
+        selected = pin.isSelected,
+        deleted = pin.isDeleted,
+        outlineEnabled = outlineEnabled,
+    )
+
+    /** Base pin radius in MapLibre circle units, before [StationPinStyle.radiusScale]. */
+    fun pinBaseRadius(pin: MapStationPin): Double = when {
+        pin.isSelected -> 9.0
+        pin.isNearest -> 8.0
+        pin.kind == StationPinKind.TARGET -> 7.0
+        pin.isDeleted -> 4.5
+        else -> 5.5
+    }
+
+    fun buildPinsGeoJson(
+        pins: List<MapStationPin>,
+        isDarkTheme: Boolean,
+        mode: StationPinColorMode = StationPinColorMode.ACCESS_STATE,
+        outlineEnabled: Boolean = true,
+    ): String {
         val validPins = pins.filter { GeoPoint(it.lat, it.lng).isValid() }
         if (validPins.isEmpty()) return EMPTY_COLLECTION
         return buildString {
             append("""{"type":"FeatureCollection","features":[""")
             validPins.forEachIndexed { idx, pin ->
                 if (idx > 0) append(',')
-                val color = pinColor(pin.kind, pin.isNearest, pin.isSelected, isDarkTheme)
-                val stroke = if (pin.kind == StationPinKind.EXTRA_CLOSED) "#607D8B" else "#FFFFFF"
-                val radius = when {
-                    pin.isSelected -> 9.0
-                    pin.isNearest -> 8.0
-                    pin.kind == StationPinKind.TARGET -> 7.0
-                    pin.kind == StationPinKind.EXTRA_CLOSED || pin.kind == StationPinKind.ARCHIVED_ACCESSED -> 4.5
-                    else -> 5.5
-                }
+                val style = pinStyle(pin, mode, outlineEnabled)
+                val radius = pinBaseRadius(pin) * style.radiusScale
+                // Designated-station ring (attribute mode): drawn by a second
+                // circle layer; ringAlpha 0 hides it without a layer filter.
+                val ringColor = style.ringArgb?.let { argbToHex(it) } ?: "#000000"
+                val ringAlpha = if (style.ringArgb != null) 1.0 else 0.0
+                val ringRadius = radius * 1.55
                 append(
-                    """{"type":"Feature","properties":{"stationId":"${esc(pin.stationId)}","kind":"${pin.kind.name}","color":"$color","stroke":"$stroke","radius":$radius},"geometry":{"type":"Point","coordinates":[${pin.lng},${pin.lat}]}}""",
+                    """{"type":"Feature","properties":{"stationId":"${esc(pin.stationId)}","kind":"${pin.kind.name}",""" +
+                        """"color":"${argbToHex(style.fillArgb)}","alpha":${style.alpha.coerceIn(0f, 1f)},""" +
+                        """"stroke":"${argbToHex(style.strokeArgb)}","strokeWidth":${style.strokeWidthPx},""" +
+                        """"radius":$radius,"ringColor":"$ringColor","ringAlpha":$ringAlpha,"ringRadius":$ringRadius},""" +
+                        """"geometry":{"type":"Point","coordinates":[${pin.lng},${pin.lat}]}}""",
                 )
             }
             append("]}")
         }
     }
 
+    /** Legacy access-state fill colour, kept for callers that only need a hex swatch. */
     fun pinColor(
         kind: StationPinKind,
         isNearest: Boolean,
@@ -173,6 +269,12 @@ object MapGeoJsonBuilder {
         kind == StationPinKind.ARCHIVED_ACCESSED -> if (isDarkTheme) "#78909C" else "#607D8B"
         kind == StationPinKind.EXTRA_CLOSED -> if (isDarkTheme) "#90A4AE" else "#B0BEC5"
         else -> "#1976D2"
+    }
+
+    /** 0xAARRGGBB (as Long) -> "#RRGGBB"; alpha travels separately. */
+    fun argbToHex(argb: Long): String {
+        val rgb = argb and 0xFFFFFFL
+        return "#" + rgb.toString(16).uppercase().padStart(6, '0')
     }
 
     /**

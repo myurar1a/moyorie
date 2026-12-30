@@ -30,6 +30,7 @@ rootProject.name = "moyorie"
 include(":app")
 
 include(":core:model")
+include(":core:ui")
 include(":core:common")
 include(":core:database")
 include(":core:network")

@@ -1,0 +1,196 @@
+package io.github.myurar1a.moyorie.feature.settings
+
+import io.github.myurar1a.moyorie.core.model.AppSettings
+import io.github.myurar1a.moyorie.core.model.ReNotifyMode
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
+import io.github.myurar1a.moyorie.core.model.VibrationPattern
+import io.github.myurar1a.moyorie.core.ui.SettingsValueFormat
+
+/**
+ * Every settings description text and category summary in one place, so
+ * wording can be tuned later without touching the screen layout.
+ */
+object SettingsDescriptions {
+
+    // 1. Location & auto-record
+    const val MIN_INTERVAL =
+        "位置情報を取得する間隔です。短いほど最寄駅の変化に早く気づけますが、電池消費が増えます。"
+    const val MIN_DISTANCE =
+        "前回位置からこの距離以上動いたときだけ新しい位置として扱います。静止中のふらつきを抑えます。"
+    const val AUTO_FILL =
+        "最寄駅のエリアに入ったときに、その駅を自動でアクセス記録します。"
+    const val AUTO_FILL_WARP =
+        "電車の高速移動などで位置が大きく跳んだ場合も、その間の駅を記録します。"
+    const val AUTO_FILL_MAX_ACCURACY =
+        "測位誤差がこの値より大きい位置では自動記録しません。誤記録を防ぎます。"
+
+    // 2. Track log
+    const val TRACK_LOG =
+        "移動した軌跡（GPSログ）を端末内に保存し、記録タブで振り返れるようにします。外部には送信されません。"
+    const val TRACK_LOG_SYNC_INTERVAL =
+        "移動記録の最小間隔を測位間隔と同じにします。測位間隔を変えると移動記録にも反映されます。"
+    const val TRACK_LOG_MIN_INTERVAL =
+        "軌跡の点を保存する最小の時間間隔です。"
+    const val TRACK_LOG_MIN_DISTANCE =
+        "前回の保存点からこの距離以上動いたときだけ新しい点を保存します。"
+    const val TRACK_LOG_ACCURACY_FILTER =
+        "測位誤差がこの値より大きい点は保存しません。"
+    const val TRACK_RETENTION =
+        "この日数より古い移動記録を自動で削除します。無制限にすると削除しません。"
+    const val TRACK_MAX_SIZE =
+        "移動記録の保存サイズ上限です。超えた分は古いものから削除されます。"
+
+    // 3. Nearby & calculation
+    const val DISTANCE_MODE =
+        "駅までの距離の計算方法です。精密計算は楕円体モデルで正確ですが、計算量が増えます。"
+    const val NEARBY_LIMIT_TYPE =
+        "周辺駅リストに表示する駅の絞り込み方法です。"
+    const val NEARBY_COUNT =
+        "周辺駅として表示する最大件数です。"
+    const val NEARBY_RADIUS =
+        "現在地からこの半径以内の駅だけを周辺駅として表示します。"
+
+    // 4. Map & display
+    const val MAP_ENGINE =
+        "地図の表示エンジンです。MapLibreはオフライン寄り、Google MapsはGoogleの地図を使います。"
+    const val THEME_MODE =
+        "アプリ全体の明るさです。地図のスタイルも連動します。"
+    const val STYLE_URL =
+        "MapLibreで使う地図スタイルのURLです。変更すると、そのホストへ表示範囲に対応するタイル要求が送信されます。"
+    const val STATION_PIN_COLOR =
+        "駅アイコンの色の付け方です。駅メモ属性モードではeco/heat/coolの色で表示します。"
+    const val SHOW_LINES =
+        "地図上に鉄道路線の線を表示します。"
+    const val SHOW_VORONOI =
+        "各駅の担当エリア（ボロノイ境界）を地図上に表示します。"
+    const val VORONOI_ACCESSED_FILL =
+        "アクセス済み駅の担当エリアを指定色で塗ります。達成状況が一目で分かります。"
+    const val DISTANCE_CIRCLES =
+        "現在地を中心とした同心円を表示し、距離の目安にします。"
+    const val DISTANCE_CIRCLE_INTERVAL =
+        "同心円1つ分の半径の間隔です。"
+    const val DISTANCE_CIRCLE_COUNT =
+        "表示する同心円の個数です。"
+    const val FULLSCREEN_AUTO =
+        "分割画面やポップアップ表示になったとき、自動でフルスクリーン表示に切り替えます。"
+    const val ZOOM_BUTTONS =
+        "地図右下に拡大・縮小ボタンを表示します。ピンチ操作でも拡大縮小できます。"
+
+    // 5. Notifications
+    const val RENOTIFY_COOLDOWN =
+        "同じ駅を短時間に何度も通知しないための間隔です。「常に」は毎回通知します。"
+    const val RENOTIFY =
+        "同じ駅が最寄りのまま一定時間が過ぎたら、もう一度通知します。駅メモで同じ駅に留まる間の再アクセスの目安になります。"
+    const val RENOTIFY_FIXED =
+        "最寄駅になってからこの時間が過ぎるごとに再通知します。"
+    const val RENOTIFY_RANDOM_MIN =
+        "ランダム間隔の下限です。再通知までの時間は下限〜上限の間で毎回変わります。"
+    const val RENOTIFY_RANDOM_MAX =
+        "ランダム間隔の上限です。下限より大きい値を設定してください。"
+    const val RENOTIFY_BANNER_TTS =
+        "再通知のときに、通知だけでなくバナー表示と音声読み上げも行います。"
+    const val DISTINCT_ACCESS_SOUND =
+        "アクセス済み駅と未アクセス駅で通知音を変えます。"
+    const val DEFAULT_TARGET_RADIUS =
+        "指定駅に近づいたことを知らせる既定の距離です。"
+    const val VIBRATION =
+        "最寄駅が変わったときや再通知のときに振動で知らせます。対象アプリ起動中の抑止設定に従います。"
+
+    // 6. TTS
+    const val TTS =
+        "最寄駅の変化などを音声で読み上げます。"
+    const val TTS_TARGET_FILTER =
+        "読み上げる駅の対象を絞り込みます。"
+    const val TTS_ALWAYS_TARGET =
+        "対象の絞り込みに関わらず、指定駅接近は常に読み上げます。"
+    const val TTS_PREFER_KANA =
+        "駅名の読み仮名を使って読み上げ、誤読を減らします。"
+    const val TTS_SPEECH_RATE =
+        "読み上げの速さです。"
+
+    // 7. Overlay & suppression
+    const val OVERLAY_PERMISSION =
+        "他アプリの上にバナーやミニHUDを表示するための権限です。未許可でも通常通知は使えます（バナーのみ使用不可）。"
+    const val BANNER_OVERLAY =
+        "最寄駅の変化を画面上部のバナーで知らせます。"
+    const val BANNER_DURATION =
+        "バナーを表示し続ける時間です。"
+    const val MINI_HUD =
+        "小さな常駐ウィンドウで最寄駅を常に表示します。"
+    const val MINI_HUD_ALPHA =
+        "ミニHUDの不透明度です。低いほど透けて見えます。"
+    const val MINI_HUD_TAP_ACTION =
+        "ミニHUDをタップしたときの動作です。"
+    const val SUPPRESS_FOREGROUND =
+        "登録したアプリ（駅メモなど）が前面にある間、通知音・バイブレーション・読み上げを抑止します。バナーと自動記録は継続します。"
+    const val SUPPRESS_PACKAGES =
+        "抑止の対象にするアプリのパッケージ名を登録します。"
+
+    // 8. Station data
+    const val STATION_DB_UPDATE =
+        "有志DBから最新の駅データを取得して更新します。通信先はGitHubです。"
+
+    // Category summaries (shown in accordion headers).
+    fun summaryLocation(s: AppSettings): String =
+        "${SettingsValueFormat.formatIntervalMs(s.minIntervalMs)}／自動記録${onOff(s.autoFillEnabled)}"
+
+    fun summaryTrackLog(s: AppSettings): String =
+        if (s.trackLogEnabled) {
+            val interval = if (s.trackLogSyncIntervalWithLocation) {
+                "測位間隔と同一"
+            } else {
+                SettingsValueFormat.formatIntervalMs(s.trackLogMinIntervalMs)
+            }
+            "ON／$interval"
+        } else {
+            "OFF"
+        }
+
+    fun summaryNearby(s: AppSettings): String =
+        "${s.nearbyStationCount}駅／${trimNumber(s.nearbyRadiusKm)}km"
+
+    fun summaryMap(s: AppSettings): String {
+        val pin = when (s.stationPinColorMode) {
+            StationPinColorMode.ACCESS_STATE -> "アクセス状態色"
+            StationPinColorMode.EKIMEMO_ATTR -> "駅メモ属性色"
+        }
+        return "$pin／塗り${onOff(s.voronoiAccessedFillEnabled)}"
+    }
+
+    fun summaryNotifications(s: AppSettings): String {
+        val renotify = when (s.reNotifyMode) {
+            ReNotifyMode.OFF -> "再通知OFF"
+            ReNotifyMode.FIXED -> "再通知${s.reNotifyFixedMinutes}分"
+            ReNotifyMode.RANDOM ->
+                "再通知${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分"
+        }
+        return "$renotify／バイブ${vibrationLabel(s.vibrationPattern)}"
+    }
+
+    fun summaryTts(s: AppSettings): String =
+        if (s.ttsEnabled) "ON／${"%.1f".format(s.ttsSpeechRate)}倍" else "OFF"
+
+    fun summaryOverlay(s: AppSettings): String =
+        "バナー${onOff(s.bannerOverlayEnabled)}／HUD${onOff(s.miniHudEnabled)}／抑止${onOff(s.suppressWhenTargetAppForeground)}"
+
+    fun summaryStationData(versionTag: String?): String = versionTag ?: "読み込み中"
+
+    fun vibrationLabel(pattern: VibrationPattern): String = when (pattern) {
+        VibrationPattern.NONE -> "なし"
+        VibrationPattern.SHORT -> "短い"
+        VibrationPattern.DOUBLE -> "2回"
+        VibrationPattern.LONG -> "長い"
+        VibrationPattern.TRIPLE -> "3回"
+    }
+
+    fun reNotifySummary(s: AppSettings): String = when (s.reNotifyMode) {
+        ReNotifyMode.OFF -> "OFF"
+        ReNotifyMode.FIXED -> "${s.reNotifyFixedMinutes}分ごと"
+        ReNotifyMode.RANDOM -> "${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分のランダム"
+    }
+
+    private fun onOff(value: Boolean): String = if (value) "ON" else "OFF"
+
+    private fun trimNumber(value: Double): String =
+        if (value == value.toInt().toDouble()) value.toInt().toString() else "%.1f".format(value)
+}

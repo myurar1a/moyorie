@@ -53,6 +53,7 @@ import io.github.myurar1a.moyorie.core.model.GeoPoint
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.TrackingState
+import io.github.myurar1a.moyorie.feature.tracking.AppDisplayStateHolder
 import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +62,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -96,6 +99,7 @@ data class BannerPayload(
 class OverlayController @Inject constructor(
     private val trackingStateHolder: TrackingStateHolder,
     private val deviceLocalStateDataSource: DeviceLocalStateDataSource,
+    private val appDisplayStateHolder: AppDisplayStateHolder,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -120,6 +124,33 @@ class OverlayController @Inject constructor(
     private var hudExpanded = MutableStateFlow(false)
     private var hudSettings = MutableStateFlow(AppSettings())
 
+    /** Last service context seen, for dismissing a visible banner on suppression. */
+    @Volatile
+    private var lastServiceContext: Context? = null
+
+    init {
+        // Foreground + fullscreen suppresses the banner (see
+        // BannerSuppressionPolicy). Dismiss an already-visible banner when
+        // suppression turns on; new banners are gated in showBanner.
+        mainScope.launch {
+            appDisplayStateHolder.state
+                .map { it.shouldSuppressBanner }
+                .distinctUntilChanged()
+                .collect { suppress ->
+                    if (!suppress) return@collect
+                    val context = lastServiceContext ?: return@collect
+                    val wm = ContextCompat.getSystemService(context, WindowManager::class.java)
+                        ?: return@collect
+                    overlayMutex.withLock {
+                        if (bannerView != null) {
+                            bannerToken++
+                            removeBanner(wm)
+                        }
+                    }
+                }
+        }
+    }
+
     private var miniMapContainer: FrameLayout? = null
     private var miniMapView: MapView? = null
     private var miniMapBridge: MiniMapLifecycleBridge? = null
@@ -134,8 +165,13 @@ class OverlayController @Inject constructor(
         isTargetAlert: Boolean,
         durationSec: Int,
     ) {
+        lastServiceContext = serviceContext
         // Strict rule: when overlay permission is missing, do NOT fall back to heads-up notification.
         if (!canDrawOverlays(serviceContext)) return
+        // Foreground + fullscreen only: the fullscreen map already shows the
+        // nearest station. This suppresses display; it never reroutes the
+        // banner to a heads-up notification (separate rule, docs/04 2.2).
+        if (appDisplayStateHolder.shouldSuppressBanner()) return
         val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
 
         val payload = BannerPayload(
@@ -152,6 +188,10 @@ class OverlayController @Inject constructor(
                 // A banner queued just before a pause/stop must not appear
                 // after it; re-check the authoritative state at execution.
                 if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) {
+                    return@withLock
+                }
+                // Same for entering foreground fullscreen while queued.
+                if (appDisplayStateHolder.shouldSuppressBanner()) {
                     return@withLock
                 }
                 removeBanner(wm)

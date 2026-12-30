@@ -14,6 +14,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Transaction
 import io.github.myurar1a.moyorie.core.model.DbMetadata
+import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.Line
 import io.github.myurar1a.moyorie.core.model.LinePolyline
 import io.github.myurar1a.moyorie.core.model.Station
@@ -107,6 +108,13 @@ data class StationEntity(
     val primaryLineName: String,
     @ColumnInfo(name = "line_count", defaultValue = "1")
     val lineCount: Int,
+    // Station-memory attribute (`attr` upstream), stored as the EkimemoAttr
+    // enum name. Display purposes only; never used for game logic.
+    // NULL means "not imported" (extra-only stations, or a database built
+    // before schema v3), which is distinct from UNKNOWN (main-dataset
+    // closed stations). Added in schema v3.
+    @ColumnInfo(name = "ekimemo_attr")
+    val ekimemoAttr: String? = null,
 )
 
 @Entity(
@@ -166,6 +174,17 @@ interface StationDao {
 
     @Query("SELECT COUNT(*) FROM stations WHERE is_ekimemo_active = 0")
     suspend fun countExtraStations(): Int
+
+    /**
+     * Active (main-dataset) stations carrying an imported attribute.
+     * Zero on a database migrated from schema v2 until the same version is
+     * re-fetched; see [EkimemoAttrCoverage].
+     */
+    @Query(
+        "SELECT COUNT(*) FROM stations " +
+            "WHERE is_ekimemo_active = 1 AND ekimemo_attr IS NOT NULL",
+    )
+    suspend fun countActiveStationsWithEkimemoAttr(): Int
 
     @Query("SELECT COUNT(*) FROM lines")
     suspend fun countLines(): Int
@@ -244,7 +263,7 @@ interface StationDao {
         StationLineEntity::class,
         LinePolylineEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class StationDatabase : RoomDatabase() {
@@ -264,6 +283,19 @@ abstract class StationDatabase : RoomDatabase() {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `lines` ADD COLUMN `name_formal` TEXT")
+            }
+        }
+
+        /**
+         * v2 -> v3: add `stations.ekimemo_attr` (display-only station-memory
+         * attribute). Existing rows get NULL ("not imported"); the attribute
+         * is filled by the next dataset rebuild, or by an explicit
+         * same-version re-fetch when [EkimemoAttrCoverage] reports zero
+         * coverage. Also applies to a v2 seed asset copied on first launch.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `stations` ADD COLUMN `ekimemo_attr` TEXT")
             }
         }
     }
@@ -319,6 +351,18 @@ fun Line.toEntity(): LineEntity = LineEntity(
     nameFormal = nameFormal,
 )
 
+/** Storage form of [EkimemoAttr] in `stations.ekimemo_attr`: the enum name. */
+fun EkimemoAttr.toStorageValue(): String = name
+
+/**
+ * Parses a stored `ekimemo_attr` value. Null and unrecognized values (e.g.
+ * written by a newer app version) map to null, i.e. "not imported", so an
+ * unknown attribute degrades to the no-attribute display instead of
+ * crashing.
+ */
+fun String?.toEkimemoAttrOrNull(): EkimemoAttr? =
+    EkimemoAttr.entries.firstOrNull { it.name == this }
+
 fun StationEntity.toDomain(): Station = Station(
     stationId = stationId,
     sourceCode = sourceCode,
@@ -334,6 +378,7 @@ fun StationEntity.toDomain(): Station = Station(
     primaryLineId = primaryLineId,
     primaryLineName = primaryLineName,
     lineCount = lineCount,
+    ekimemoAttr = ekimemoAttr.toEkimemoAttrOrNull(),
 )
 
 fun Station.toEntity(): StationEntity = StationEntity(
@@ -351,6 +396,7 @@ fun Station.toEntity(): StationEntity = StationEntity(
     primaryLineId = primaryLineId,
     primaryLineName = primaryLineName,
     lineCount = lineCount,
+    ekimemoAttr = ekimemoAttr?.toStorageValue(),
 )
 
 fun StationLineEntity.toDomain(): StationLine = StationLine(

@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,9 +17,13 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
@@ -29,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -43,16 +50,19 @@ import io.github.myurar1a.moyorie.core.database.backup.BackupRestoreMode
 import io.github.myurar1a.moyorie.core.database.backup.MoyorieBackupV1
 import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
+import io.github.myurar1a.moyorie.feature.home.FullscreenState
 import io.github.myurar1a.moyorie.feature.home.HomeScreen
 import io.github.myurar1a.moyorie.feature.home.HomeViewModel
 import io.github.myurar1a.moyorie.feature.records.RecordsScreen
 import io.github.myurar1a.moyorie.feature.records.RecordsViewModel
 import io.github.myurar1a.moyorie.feature.settings.SettingsScreen
 import io.github.myurar1a.moyorie.feature.settings.SettingsViewModel
+import io.github.myurar1a.moyorie.feature.tracking.AppDisplayStateHolder
 import io.github.myurar1a.moyorie.feature.tracking.StartTrigger
 import io.github.myurar1a.moyorie.feature.tracking.TrackingForegroundService
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
 import io.github.myurar1a.moyorie.feature.tracking.TrackingTtsController
+import io.github.myurar1a.moyorie.feature.tracking.VibrationController
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import javax.inject.Inject
@@ -60,10 +70,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class TopTab(val route: String, val label: String, val symbol: String) {
-    HOME("home", "探索", "◎"),
-    RECORDS("records", "記録", "≡"),
-    SETTINGS("settings", "設定", "⚙"),
+private enum class TopTab(val route: String, val label: String, val iconRes: Int) {
+    HOME("home", "探索", R.drawable.ic_tab_explore),
+    RECORDS("records", "記録", R.drawable.ic_tab_records),
+    SETTINGS("settings", "設定", R.drawable.ic_tab_settings),
 }
 
 @AndroidEntryPoint
@@ -75,9 +85,19 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var trackingTtsController: TrackingTtsController
 
+    @Inject
+    lateinit var appDisplayStateHolder: AppDisplayStateHolder
+
+    @Inject
+    lateinit var vibrationController: VibrationController
+
+    /** Multi-window (split / freeform / bubble) state, fed to the fullscreen state machine. */
+    private var inMultiWindowMode by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        inMultiWindowMode = isInMultiWindowMode
 
         setContent {
             val homeVm: HomeViewModel = hiltViewModel()
@@ -97,6 +117,21 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(isDark) {
                 homeVm.setDarkTheme(isDark)
+                // Keep status/navigation bar icons readable against the map
+                // in both app themes (no platform ActionBar anymore).
+                val transparent = android.graphics.Color.TRANSPARENT
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(transparent)
+                    } else {
+                        SystemBarStyle.light(transparent, transparent)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(transparent)
+                    } else {
+                        SystemBarStyle.light(transparent, transparent)
+                    },
+                )
             }
 
             var showOnboarding by rememberSaveable { mutableStateOf(!OnboardingPrefs.isCompleted(this@MainActivity)) }
@@ -178,28 +213,92 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Explore fullscreen state machine (design §4.4). Manual and
+            // auto-suppressed survive rotation; nothing is persisted, so a
+            // cold start always begins non-fullscreen (unless multi-window
+            // auto entry applies).
+            var fullscreenManual by rememberSaveable { mutableStateOf(false) }
+            var fullscreenAutoSuppressed by rememberSaveable { mutableStateOf(false) }
+            val fullscreenState = FullscreenState(
+                manual = fullscreenManual,
+                autoSuppressed = fullscreenAutoSuppressed,
+                inMultiWindow = inMultiWindowMode,
+                autoSetting = settingsState.settings.fullscreenAutoInMultiWindow,
+            )
+            fun applyFullscreenState(next: FullscreenState) {
+                fullscreenManual = next.manual
+                fullscreenAutoSuppressed = next.autoSuppressed
+            }
+            // Multi-window transitions reset the auto-suppression.
+            LaunchedEffect(inMultiWindowMode) {
+                applyFullscreenState(fullscreenState.onMultiWindowChanged(inMultiWindowMode))
+            }
+            LaunchedEffect(settingsState.settings.fullscreenAutoInMultiWindow) {
+                applyFullscreenState(
+                    fullscreenState.onAutoSettingChanged(
+                        settingsState.settings.fullscreenAutoInMultiWindow,
+                    ),
+                )
+            }
+
+            // One-shot my-location permission flow: grant -> run the request.
+            var pendingOneShot by rememberSaveable { mutableStateOf(false) }
+            val oneShotPermLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions(),
+            ) { result ->
+                if (pendingOneShot && result[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+                    homeVm.onMyLocationClicked()
+                }
+                pendingOneShot = false
+            }
+
             MoyorieTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
                 val navBackStack by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStack?.destination?.route
+                val isExploreFullscreen = fullscreenState.effective &&
+                    currentRoute == TopTab.HOME.route
+                LaunchedEffect(isExploreFullscreen) {
+                    appDisplayStateHolder.setFullscreen(isExploreFullscreen)
+                }
+                BackHandler(enabled = isExploreFullscreen) {
+                    applyFullscreenState(fullscreenState.exitRequested())
+                }
+                fun navigateToTab(tab: TopTab) {
+                    navController.navigate(tab.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                    if (tab == TopTab.RECORDS) recordsVm.reloadAll()
+                    if (tab == TopTab.SETTINGS) settingsVm.refreshSystemState()
+                }
 
                 NavigationSuiteScaffold(
+                    layoutType = if (isExploreFullscreen) {
+                        NavigationSuiteType.None
+                    } else {
+                        NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(
+                            currentWindowAdaptiveInfo(),
+                        )
+                    },
                     navigationSuiteItems = {
                         TopTab.entries.forEach { tab ->
                             item(
                                 selected = currentRoute == tab.route,
                                 onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                    if (tab == TopTab.RECORDS) recordsVm.reloadAll()
-                                    if (tab == TopTab.SETTINGS) settingsVm.refreshSystemState()
+                                    // Leaving explore clears manual fullscreen.
+                                    applyFullscreenState(fullscreenState.onLeaveExploreTab())
+                                    navigateToTab(tab)
                                 },
-                                icon = { Text(tab.symbol) },
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(tab.iconRes),
+                                        contentDescription = tab.label,
+                                    )
+                                },
                                 label = { Text(tab.label) },
                             )
                         }
@@ -269,7 +368,23 @@ class MainActivity : ComponentActivity() {
                                 onSetMapEngine = homeVm::setMapEngine,
                                 onToggleShowArchived = homeVm::toggleShowArchived,
                                 onToggleShowExtraClosed = homeVm::toggleShowExtraClosed,
-                                onMyLocationClicked = homeVm::onMyLocationClicked,
+                                onMyLocationClicked = {
+                                    val fineGranted = ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (fineGranted) {
+                                        homeVm.onMyLocationClicked()
+                                    } else {
+                                        pendingOneShot = true
+                                        oneShotPermLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                                            ),
+                                        )
+                                    }
+                                },
                                 onResetNorth = homeVm::resetBearingNorth,
                                 onClearTrack = homeVm::clearTrackOverlay,
                                 onCameraMoved = homeVm::onCameraMoved,
@@ -284,6 +399,28 @@ class MainActivity : ComponentActivity() {
                                 onToggleManualAccess = homeVm::toggleManualAccess,
                                 onToggleTarget = homeVm::toggleTargetStation,
                                 onSearchQueryChanged = homeVm::updateSearchQuery,
+                                isFullscreen = isExploreFullscreen,
+                                onEnterFullscreen = {
+                                    applyFullscreenState(fullscreenState.enterManual())
+                                },
+                                onExitFullscreen = {
+                                    applyFullscreenState(fullscreenState.exitRequested())
+                                },
+                                onNavigateTab = { route ->
+                                    // Menu navigation exits fullscreen first
+                                    // (suppressing multi-window auto re-entry).
+                                    applyFullscreenState(fullscreenState.exitRequested())
+                                    TopTab.entries.firstOrNull { it.route == route }
+                                        ?.let { navigateToTab(it) }
+                                },
+                                onZoomBy = homeVm::zoomBy,
+                                onBearingChanged = homeVm::onBearingChanged,
+                                onSetPinColorMode = homeVm::setStationPinColorMode,
+                                onSetPinAttrOutlineEnabled = homeVm::setStationPinAttrAccessOutlineEnabled,
+                                onSetAccessedFillEnabled = homeVm::setVoronoiAccessedFillEnabled,
+                                onSetAccessedFillColor = homeVm::setVoronoiAccessedFillColor,
+                                onSetZoomButtonsVisible = homeVm::setZoomButtonsVisible,
+                                onDismissOneShot = homeVm::dismissOneShot,
                             )
                         }
 
@@ -374,6 +511,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
+                                onTestVibration = { pattern -> vibrationController.playTest(pattern) },
+                                onRefetchStationDataForAttr = settingsVm::forceRebuildStationDb,
                                 onReopenOnboarding = { showOnboarding = true },
                                 onDismissDbMessage = settingsVm::clearDbMessage,
                                 onDismissSettingsMessage = settingsVm::clearSettingsMessage,
@@ -393,6 +532,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode)
+        inMultiWindowMode = isInMultiWindowMode
+    }
+
+    override fun onStart() {
+        super.onStart()
+        appDisplayStateHolder.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        appDisplayStateHolder.setAppInForeground(false)
+        super.onStop()
     }
 
     override fun onResume() {

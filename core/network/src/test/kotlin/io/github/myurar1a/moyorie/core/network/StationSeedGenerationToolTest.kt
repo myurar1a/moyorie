@@ -111,7 +111,7 @@ class StationSeedGenerationToolTest {
 
             val schemaFile = File(
                 repoRoot,
-                "core/database/schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/2.json",
+                "core/database/schemas/io.github.myurar1a.moyorie.core.database.station.StationDatabase/3.json",
             )
             assertTrue("Room schema JSON missing: ${schemaFile.absolutePath}", schemaFile.isFile)
             val expectedHash = json.parseToJsonElement(schemaFile.readText())
@@ -139,6 +139,12 @@ class StationSeedGenerationToolTest {
 
             assertEquals(built.stations.size, totalStations)
             assertEquals(totalStations, activeStations)
+            // Seed must carry the display-only attribute for every main
+            // station (unknown included), so fresh installs need no refetch.
+            val attrCoverage = holder.getEkimemoAttrCoverage()
+            assertEquals(activeStations, attrCoverage.activeStationCount)
+            assertEquals(activeStations, attrCoverage.attributedStationCount)
+            assertTrue(!attrCoverage.needsSameVersionRefetch)
             assertEquals(0, extraStations)
             assertEquals(built.lines.size, totalLines)
             assertEquals(built.stationLines.size, allStationLines.size)
@@ -184,7 +190,7 @@ class StationSeedGenerationToolTest {
             println("=== SEED DB VERIFICATION PASSED ===")
             println("file=${outputFile.absolutePath} (${outputFile.length()} bytes)")
             println("versionTag=$versionTag fixedUpdatedAtMs=$fixedTimestampMs")
-            println("identityHash=$actualHash (matches StationDatabase/2.json)")
+            println("identityHash=$actualHash (matches StationDatabase/3.json)")
             println("stations=$totalStations (active=$activeStations, extra=0, realClosed=$closedStations)")
             println("lines=$totalLines (companyFilled=$companyFilled, colorNull=$colorNullLines)")
             println("stationLines=${allStationLines.size} activeStationCountSum=$activeStationCountSum")

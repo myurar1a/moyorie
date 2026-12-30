@@ -5,6 +5,7 @@ import io.github.myurar1a.moyorie.core.database.station.LineEntity
 import io.github.myurar1a.moyorie.core.database.station.LinePolylineEntity
 import io.github.myurar1a.moyorie.core.database.station.StationEntity
 import io.github.myurar1a.moyorie.core.database.station.StationLineEntity
+import io.github.myurar1a.moyorie.core.database.station.toStorageValue
 import io.github.myurar1a.moyorie.core.engine.PolylineCodec
 import io.github.myurar1a.moyorie.core.engine.StationSearchNormalizer
 import io.github.myurar1a.moyorie.core.model.DbMetadata
@@ -185,6 +186,9 @@ object StationDbZipParser {
                     primaryLineId = primaryLine.id.toString(),
                     primaryLineName = primaryLine.name,
                     lineCount = raw.lines.size,
+                    // Display-only attribute; whitelist-validated, unknown
+                    // or missing values become NULL ("not imported").
+                    ekimemoAttr = EkimemoAttrParser.parse(raw.attr)?.toStorageValue(),
                 ),
             )
             raw.lines.forEachIndexed { displayOrder, lineCode ->
@@ -268,6 +272,10 @@ object StationDbZipParser {
                         primaryLineId = primaryLineId,
                         primaryLineName = primaryLineName,
                         lineCount = raw.lines.size,
+                        // Extra-only stations have no station-memory
+                        // attribute upstream; always NULL even if a future
+                        // dataset starts sending one.
+                        ekimemoAttr = null,
                     ),
                 )
                 raw.lines.forEachIndexed { displayOrder, lineCode ->

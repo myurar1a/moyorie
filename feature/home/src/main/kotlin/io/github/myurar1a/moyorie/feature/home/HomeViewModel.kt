@@ -22,6 +22,8 @@ import io.github.myurar1a.moyorie.core.map.MapOverlayPayload
 import io.github.myurar1a.moyorie.core.map.MapRenderer
 import io.github.myurar1a.moyorie.core.map.MapStationPin
 import io.github.myurar1a.moyorie.core.map.StationPinKind
+import io.github.myurar1a.moyorie.core.location.LocationFix
+import io.github.myurar1a.moyorie.core.location.LocationSource
 import io.github.myurar1a.moyorie.core.map.UserLocationMarker
 import io.github.myurar1a.moyorie.core.map.toMapPin
 import io.github.myurar1a.moyorie.core.model.AccessSource
@@ -32,7 +34,10 @@ import io.github.myurar1a.moyorie.core.model.LineSearchTarget
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import io.github.myurar1a.moyorie.core.model.NearbyStation
 import io.github.myurar1a.moyorie.core.model.Station
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
+import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.core.model.VoronoiCell
+import io.github.myurar1a.moyorie.core.model.classifyLineKind
 import io.github.myurar1a.moyorie.core.model.VoronoiResult
 import io.github.myurar1a.moyorie.feature.tracking.StationCatalogProvider
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
@@ -81,6 +86,19 @@ data class HomeUiState(
     val showingTrackPoints: Boolean = false,
     val availableEngines: List<MapEngine> = listOf(MapEngine.MAPLIBRE),
     val extraStationCount: Int = 0,
+    // One-shot current location (design §4.5); display-only, never recorded.
+    val oneShotFix: LocationFix? = null,
+    val oneShotInProgress: Boolean = false,
+    /** Minutes-old label when [oneShotFix] is a stale last-known fallback. */
+    val oneShotStaleAgeMinutes: Int? = null,
+    val oneShotError: String? = null,
+    /**
+     * True when attribute colour mode is selected but no station carries an
+     * imported attribute yet; pins then fall back to access-state colours.
+     */
+    val attributeColorFallbackActive: Boolean = false,
+    /** Whether any imported station carries an Ekimemo attribute. */
+    val attributeDataAvailable: Boolean = false,
     val errorMessage: String? = null,
     val mapStyleError: String? = null,
 ) {
@@ -94,6 +112,7 @@ class HomeViewModel @Inject constructor(
     private val stationDatabaseHolder: StationDatabaseHolder,
     private val stationCatalogProvider: StationCatalogProvider,
     private val userDao: UserDao,
+    private val locationSource: LocationSource,
     mapRenderers: Set<@JvmSuppressWildcards MapRenderer>,
 ) : ViewModel() {
 
@@ -119,6 +138,7 @@ class HomeViewModel @Inject constructor(
     private var cameraCommandSequence = 0L
     @Volatile private var pendingOptimisticSettings: AppSettings? = null
     private var searchJob: Job? = null
+    private var oneShotJob: Job? = null
     private val mutationMutex = Mutex()
     private val auxMutex = Mutex()
 
@@ -128,8 +148,18 @@ class HomeViewModel @Inject constructor(
     @Volatile private var cachedGrid: StationSpatialGrid? = null
     @Volatile private var cachedAllById: Map<String, Station> = emptyMap()
     @Volatile private var cachedLineTargetsByStationId: Map<String, List<LineSearchTarget>>? = null
-    @Volatile private var cachedLineInfoById: Map<String, Pair<String?, Boolean>>? = null
+    @Volatile private var cachedLineInfoById: Map<String, LineInfo>? = null
     @Volatile private var cachedExtraStationCount: Int = 0
+    @Volatile private var cachedAttributeDataAvailable: Boolean = false
+
+    // Single-entry memoisation for the expensive payload groups. A GPS fix
+    // refreshes nearest/nearby/user-dot, but pins, line segments and
+    // Voronoi cells only change with their actual inputs (viewport,
+    // access/target sets, selection, layer flags); recomputing them on
+    // every fix was pure churn (see redraw investigation in the report).
+    @Volatile private var pinsMemo: Pair<PinsMemoKey, List<MapStationPin>>? = null
+    @Volatile private var linesMemo: Pair<LinesMemoKey, List<MapLineSegment>>? = null
+    @Volatile private var voronoiMemo: Pair<VoronoiMemoKey, Pair<List<VoronoiCell>, String?>>? = null
 
     init {
         // Single refresh pipeline: collectLatest cancels a superseded
@@ -137,14 +167,20 @@ class HomeViewModel @Inject constructor(
         // newer one and overwrite it (the old triggerRefresh launched
         // independent coroutines that raced the combine collector).
         viewModelScope.launch {
+            // Camera state is deliberately NOT a refresh trigger: it changes
+            // on every follow fix and camera idle, and the heavy payload
+            // groups depend on the visible bounds (separate flow, gated by
+            // boundsChanged), not on the camera target itself. The screen
+            // merges the live camera into the payload, and refresh reads a
+            // camera snapshot only for the pre-first-bounds estimate and
+            // pin prioritisation centre.
             val primary = combine(
                 trackingStateHolder.snapshot,
                 appSettingsDataStore.settings,
-                _cameraState,
                 _isDarkTheme,
                 combine(_trackOverlayPoints, _selectedStationId, _selectedClusterIds) { t, s, c -> Triple(t, s, c) },
-            ) { tracking, settings, camera, isDark, extra ->
-                PrimaryInput(tracking, settings, camera, isDark, extra.first, extra.second, extra.third)
+            ) { tracking, settings, isDark, extra ->
+                PrimaryInput(tracking, settings, isDark, extra.first, extra.second, extra.third)
             }
             combine(
                 primary,
@@ -156,7 +192,7 @@ class HomeViewModel @Inject constructor(
                 RefreshInput(
                     tracking = p.tracking,
                     settings = p.settings,
-                    camera = p.camera,
+                    camera = _cameraState.value,
                     isDark = p.isDark,
                     trackPts = p.trackPts,
                     selectedId = p.selectedId,
@@ -201,6 +237,9 @@ class HomeViewModel @Inject constructor(
                 cachedAllById = emptyMap()
                 cachedLineTargetsByStationId = null
                 cachedLineInfoById = null
+                pinsMemo = null
+                linesMemo = null
+                voronoiMemo = null
                 triggerRefresh()
             }
         }
@@ -232,13 +271,98 @@ class HomeViewModel @Inject constructor(
         _uiState.update { it.copy(camera = next) }
     }
 
-    /** Bottom-right My Location button: moves to GPS fix, enables follow mode, exits Selection Mode. */
+    /**
+     * Live bearing from the renderer during a rotation gesture. Updates
+     * only the camera state (compass button visibility/rotation); it must
+     * not trigger a payload refresh.
+     */
+    fun onBearingChanged(bearing: Double) {
+        val camera = _cameraState.value
+        if (MapCameraLogic.bearingDifference(camera.bearing, bearing) <= MapCameraLogic.BEARING_EPSILON_DEG) {
+            return
+        }
+        val next = camera.copy(bearing = bearing)
+        _cameraState.value = next
+        _uiState.update { it.copy(camera = next) }
+    }
+
+    /** Zoom +/- buttons: absolute command, follow mode preserved (design §4.3). */
+    fun zoomBy(delta: Double) {
+        val camera = _cameraState.value
+        val zoom = HomeMapLogic.zoomAfter(camera.zoom, delta)
+        if (zoom == camera.zoom) return
+        issueCameraCommand(camera.copy(zoom = zoom))
+    }
+
+    /**
+     * My Location button. While tracking, moves to the live fix and enables
+     * follow mode. While paused/stopped, runs a one-shot location request
+     * (design §4.5) that never touches tracking, recording, or
+     * notifications; follow mode stays off. Permission must already be
+     * granted by the caller (the activity runs the permission launcher).
+     */
     fun onMyLocationClicked() {
         clearStationSelection()
-        val fix = trackingStateHolder.snapshot.value.lastFix ?: return
+        val snapshot = trackingStateHolder.snapshot.value
+        val fix = snapshot.lastFix
+        if (snapshot.trackingState == TrackingState.Running && fix != null) {
+            _uiState.update {
+                it.copy(oneShotFix = null, oneShotStaleAgeMinutes = null, oneShotError = null)
+            }
+            issueCameraCommand(
+                _cameraState.value.copy(lat = fix.lat, lng = fix.lng, bearing = 0.0, followUser = true),
+            )
+            return
+        }
+        if (oneShotJob?.isActive == true) return
+        _uiState.update { it.copy(oneShotInProgress = true, oneShotError = null) }
+        oneShotJob = viewModelScope.launch {
+            try {
+                val current = locationSource.getCurrentLocation(HomeMapLogic.ONE_SHOT_TIMEOUT_MS)
+                if (current != null) {
+                    applyOneShotFix(current, staleAgeMinutes = null)
+                    return@launch
+                }
+                // Timed out / failed: a fresh-enough last-known fix may stand
+                // in, clearly labelled; anything older must not move the map.
+                val lastKnown = locationSource.getLastKnownLocation()
+                val staleAge = lastKnown?.let {
+                    HomeMapLogic.oneShotStaleAgeMinutes(it.timeMs, System.currentTimeMillis())
+                }
+                if (lastKnown != null && staleAge != null) {
+                    applyOneShotFix(lastKnown, staleAgeMinutes = staleAge)
+                } else {
+                    _uiState.update {
+                        it.copy(oneShotError = "現在地を取得できませんでした（位置情報の設定を確認してください）")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(oneShotError = "現在地を取得できませんでした: ${e.message}") }
+            } finally {
+                _uiState.update { it.copy(oneShotInProgress = false) }
+            }
+        }
+    }
+
+    private fun applyOneShotFix(fix: LocationFix, staleAgeMinutes: Int?) {
+        _uiState.update {
+            it.copy(oneShotFix = fix, oneShotStaleAgeMinutes = staleAgeMinutes, oneShotError = null)
+        }
         issueCameraCommand(
-            _cameraState.value.copy(lat = fix.lat, lng = fix.lng, bearing = 0.0, followUser = true),
+            _cameraState.value.copy(lat = fix.lat, lng = fix.lng, followUser = false),
         )
+        // The accuracy circle comes from the payload's userLocation; refresh
+        // so it appears even though no tracking fix arrived.
+        triggerRefresh()
+    }
+
+    fun dismissOneShot() {
+        _uiState.update {
+            it.copy(oneShotFix = null, oneShotStaleAgeMinutes = null, oneShotError = null)
+        }
+        triggerRefresh()
     }
 
     /** Top-right Compass button: resets rotation to North-up, preserving follow mode. */
@@ -286,6 +410,31 @@ class HomeViewModel @Inject constructor(
     fun toggleShowExtraClosed() {
         val next = !_uiState.value.settings.showExtraClosedStations
         updateSettingsOptimistically({ it.copy(showExtraClosedStations = next) })
+    }
+
+    fun setStationPinColorMode(mode: StationPinColorMode) {
+        updateSettingsOptimistically({ it.copy(stationPinColorMode = mode) })
+    }
+
+    fun setStationPinAttrAccessOutlineEnabled(enabled: Boolean) {
+        updateSettingsOptimistically({ it.copy(stationPinAttrAccessOutlineEnabled = enabled) })
+    }
+
+    fun setVoronoiAccessedFillEnabled(enabled: Boolean) {
+        updateSettingsOptimistically({ it.copy(voronoiAccessedFillEnabled = enabled) })
+    }
+
+    fun setVoronoiAccessedFillColor(colorHex: String, opacity: Float) {
+        updateSettingsOptimistically({
+            it.copy(
+                voronoiAccessedFillColorHex = colorHex,
+                voronoiAccessedFillOpacity = opacity.coerceIn(0.05f, 0.5f),
+            )
+        })
+    }
+
+    fun setZoomButtonsVisible(visible: Boolean) {
+        updateSettingsOptimistically({ it.copy(zoomButtonsVisible = visible) })
     }
 
     /**
@@ -510,7 +659,14 @@ class HomeViewModel @Inject constructor(
                         }
                     }
                 }
-                val info = lines.associate { it.lineId to (it.colorHex to (it.isEkimemoActive == 0)) }
+                val info = lines.associate {
+                    it.lineId to LineInfo(
+                        colorHex = it.colorHex,
+                        isExtra = it.isEkimemoActive == 0,
+                        name = it.name,
+                        companyName = it.companyName,
+                    )
+                }
                 Triple(built, info, dao.getMetadata()?.extraStationCount ?: 0)
             }
             cachedLineTargetsByStationId = targets
@@ -525,6 +681,9 @@ class HomeViewModel @Inject constructor(
             if (cachedGrid !== grid) {
                 cachedAllById = (grid.activeStations + grid.inactiveStations).associateBy { it.stationId }
                 cachedGrid = grid
+                // Attribute colour mode falls back to access-state colours
+                // until an attribute-bearing station DB is imported.
+                cachedAttributeDataAvailable = grid.activeStations.any { it.ekimemoAttr != null }
             }
             val allById = cachedAllById
             val selectedStation = input.selectedId?.let { allById[it] }
@@ -581,93 +740,154 @@ class HomeViewModel @Inject constructor(
             // Designated state = an active target row exists, regardless of
             // alertEnabled (see HomeMapLogic / toggle behaviour).
             val targetIds = userDao.getAllActiveTargets().map { it.stationId }.toSet()
+            val showExtra = input.settings.showExtraClosedStations && input.settings.includeExtraDataset
 
-            val pins = ArrayList<MapStationPin>()
-            for (s in grid.activeStationsInRect(expandedForPolys)) {
-                val kind = when {
-                    s.stationId in targetIds -> StationPinKind.TARGET
-                    s.stationId in accessedIds -> StationPinKind.ACCESSED
-                    else -> StationPinKind.UNACCESSED
+            val pinsKey = PinsMemoKey(
+                gridIdentity = System.identityHashCode(grid),
+                bounds = expandedForPolys,
+                accessedIds = accessedIds,
+                targetIds = targetIds,
+                accessesFingerprint = accesses.hashCode(),
+                nearestStationId = realNearestId,
+                selectedStationId = selectedStation?.stationId,
+                showArchived = input.settings.showArchivedAccessedStations,
+                showExtra = showExtra,
+            )
+            val pins = pinsMemo?.takeIf { it.first == pinsKey }?.second ?: run {
+                val built = ArrayList<MapStationPin>()
+                for (station in grid.activeStationsInRect(expandedForPolys)) {
+                    val isAccessed = station.stationId in accessedIds
+                    val isDesignated = station.stationId in targetIds
+                    val kind = when {
+                        isDesignated -> StationPinKind.TARGET
+                        isAccessed -> StationPinKind.ACCESSED
+                        else -> StationPinKind.UNACCESSED
+                    }
+                    built.add(
+                        station.toMapPin(
+                            kind = kind,
+                            isNearest = station.stationId == realNearestId,
+                            isSelected = station.stationId == selectedStation?.stationId,
+                            isAccessed = isAccessed,
+                            isDesignated = isDesignated,
+                        ),
+                    )
                 }
-                pins.add(
-                    s.toMapPin(
-                        kind = kind,
-                        isNearest = s.stationId == realNearestId,
-                        isSelected = s.stationId == selectedStation?.stationId,
-                    ),
-                )
-            }
-
-            if (input.settings.showArchivedAccessedStations) {
-                for (acc in accesses) {
-                    if (HomeMapLogic.isArchivedAccessed(acc.stationId, allById.keys) &&
-                        expandedForPolys.contains(acc.latSnapshot, acc.lngSnapshot)
-                    ) {
-                        pins.add(
-                            MapStationPin(
-                                stationId = acc.stationId,
-                                name = acc.stationNameSnapshot,
-                                primaryLineName = acc.lineNameSnapshot,
-                                lat = acc.latSnapshot,
-                                lng = acc.lngSnapshot,
-                                kind = StationPinKind.ARCHIVED_ACCESSED,
-                                isSelected = acc.stationId == selectedStation?.stationId,
+                if (input.settings.showArchivedAccessedStations) {
+                    for (acc in accesses) {
+                        if (HomeMapLogic.isArchivedAccessed(acc.stationId, allById.keys) &&
+                            expandedForPolys.contains(acc.latSnapshot, acc.lngSnapshot)
+                        ) {
+                            built.add(
+                                MapStationPin(
+                                    stationId = acc.stationId,
+                                    name = acc.stationNameSnapshot,
+                                    primaryLineName = acc.lineNameSnapshot,
+                                    lat = acc.latSnapshot,
+                                    lng = acc.lngSnapshot,
+                                    kind = StationPinKind.ARCHIVED_ACCESSED,
+                                    isSelected = acc.stationId == selectedStation?.stationId,
+                                    isAccessed = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (showExtra) {
+                    for (station in grid.inactiveStationsInRect(expandedForPolys)) {
+                        built.add(
+                            station.toMapPin(
+                                kind = StationPinKind.EXTRA_CLOSED,
+                                isNearest = false,
+                                isSelected = station.stationId == selectedStation?.stationId,
+                                isAccessed = station.stationId in accessedIds,
+                                isDesignated = station.stationId in targetIds,
                             ),
                         )
                     }
                 }
-            }
-
-            if (input.settings.showExtraClosedStations && input.settings.includeExtraDataset) {
-                for (s in grid.inactiveStationsInRect(expandedForPolys)) {
-                    pins.add(
-                        s.toMapPin(
-                            kind = StationPinKind.EXTRA_CLOSED,
-                            isNearest = false,
-                            isSelected = s.stationId == selectedStation?.stationId,
-                        ),
-                    )
-                }
+                // Prioritisation centre is part of the memoised result; the
+                // bounds in the key already bound how stale the centre can be.
+                val prioritized = HomeMapLogic.prioritizePins(built, input.camera.lat, input.camera.lng)
+                pinsMemo = pinsKey to prioritized
+                prioritized
             }
 
             ensureAuxLoaded()
             val lineInfoById = cachedLineInfoById.orEmpty()
-            val lineSegments = if (input.settings.showLinePolylines) {
-                stationDatabaseHolder.withReadLockSuspend { dao ->
-                    dao.getPolylinesInBounds(
-                        minLat = expandedForPolys.minLat,
-                        maxLat = expandedForPolys.maxLat,
-                        minLng = expandedForPolys.minLng,
-                        maxLng = expandedForPolys.maxLng,
-                    ).mapNotNull { poly ->
-                        val (colorHex, isExtra) = lineInfoById[poly.lineId] ?: return@mapNotNull null
-                        if (isExtra && !(input.settings.showExtraClosedStations && input.settings.includeExtraDataset)) {
-                            return@mapNotNull null
-                        }
-                        MapLineSegment(
-                            lineId = poly.lineId,
-                            encodedCoords = poly.encodedCoords,
-                            colorHex = colorHex,
-                            isExtra = isExtra,
-                        )
-                    }
-                }
-            } else {
+            val linesKey = LinesMemoKey(
+                bounds = expandedForPolys,
+                showExtra = showExtra,
+                lineInfoIdentity = System.identityHashCode(lineInfoById),
+            )
+            val lineSegments = if (!input.settings.showLinePolylines) {
                 emptyList()
+            } else {
+                linesMemo?.takeIf { it.first == linesKey }?.second ?: run {
+                    val built = stationDatabaseHolder.withReadLockSuspend { dao ->
+                        dao.getPolylinesInBounds(
+                            minLat = expandedForPolys.minLat,
+                            maxLat = expandedForPolys.maxLat,
+                            minLng = expandedForPolys.minLng,
+                            maxLng = expandedForPolys.maxLng,
+                        ).mapNotNull { poly ->
+                            val info = lineInfoById[poly.lineId] ?: return@mapNotNull null
+                            if (info.isExtra && !showExtra) return@mapNotNull null
+                            MapLineSegment(
+                                lineId = poly.lineId,
+                                encodedCoords = poly.encodedCoords,
+                                colorHex = info.colorHex,
+                                isExtra = info.isExtra,
+                                lineKind = classifyLineKind(info.name, info.companyName),
+                            )
+                        }
+                    }
+                    linesMemo = linesKey to built
+                    built
+                }
             }
 
+            // Cells are generated when boundaries OR the accessed fill is on.
+            val cellsNeeded = input.settings.showVoronoi || input.settings.voronoiAccessedFillEnabled
             var voronoiCells: List<VoronoiCell> = emptyList()
             var suppressedReason: String? = null
-            if (input.settings.showVoronoi) {
-                val extraSeeds = buildList {
-                    addAll(nearby.map { it.station })
-                    selectedStation?.let(::add)
+            if (cellsNeeded) {
+                val extraSeedIds = buildList {
+                    addAll(nearby.map { it.station.stationId })
+                    selectedStation?.let { add(it.stationId) }
                 }
-                when (val vr = VoronoiGenerator.generate(viewport, grid, extraSeeds)) {
-                    is VoronoiResult.Success -> voronoiCells = vr.cells
-                    is VoronoiResult.ZoomOutSuppressed -> suppressedReason = vr.reason
+                val voronoiKey = VoronoiMemoKey(
+                    gridIdentity = System.identityHashCode(grid),
+                    viewport = viewport,
+                    extraSeedIds = extraSeedIds,
+                )
+                val memoised = voronoiMemo?.takeIf { it.first == voronoiKey }?.second
+                if (memoised != null) {
+                    voronoiCells = memoised.first
+                    suppressedReason = memoised.second
+                } else {
+                    val extraSeeds = buildList {
+                        addAll(nearby.map { it.station })
+                        selectedStation?.let(::add)
+                    }
+                    when (val vr = VoronoiGenerator.generate(viewport, grid, extraSeeds)) {
+                        is VoronoiResult.Success -> voronoiCells = vr.cells
+                        is VoronoiResult.ZoomOutSuppressed -> suppressedReason = vr.reason
+                    }
+                    voronoiMemo = voronoiKey to (voronoiCells to suppressedReason)
                 }
             }
+
+            val attributeFallback = input.settings.stationPinColorMode == StationPinColorMode.EKIMEMO_ATTR &&
+                !cachedAttributeDataAvailable
+            val effectivePinColorMode = if (attributeFallback) {
+                StationPinColorMode.ACCESS_STATE
+            } else {
+                input.settings.stationPinColorMode
+            }
+            // One-shot fix only fills the user marker while not tracking;
+            // it never feeds nearest/nearby/recording decisions above.
+            val markerFix = realGpsFix ?: _uiState.value.oneShotFix
 
             val styleUrl = if (input.isDark) input.settings.darkStyleUrl else input.settings.lightStyleUrl
             val payload = MapOverlayPayload(
@@ -676,10 +896,10 @@ class HomeViewModel @Inject constructor(
                 styleRetrySequence = input.styleRetrySequence,
                 camera = input.camera,
                 cameraCommand = input.cameraCommand,
-                userLocation = realGpsFix?.let { UserLocationMarker(GeoPoint(it.lat, it.lng), it.accuracyMeters) },
+                userLocation = markerFix?.let { UserLocationMarker(GeoPoint(it.lat, it.lng), it.accuracyMeters) },
                 nearestStationId = realNearestId,
                 selectedStationId = selectedStation?.stationId,
-                pins = HomeMapLogic.prioritizePins(pins, input.camera.lat, input.camera.lng),
+                pins = pins,
                 lineSegments = lineSegments,
                 voronoiCells = voronoiCells,
                 trackPoints = input.trackPts,
@@ -688,6 +908,12 @@ class HomeViewModel @Inject constructor(
                 showDistanceCircles = input.settings.showRadarCircles,
                 distanceCircleIntervalMeters = input.settings.distanceCircleIntervalMeters,
                 distanceCircleCount = input.settings.distanceCircleCount,
+                pinColorMode = effectivePinColorMode,
+                stationPinAttrAccessOutlineEnabled = input.settings.stationPinAttrAccessOutlineEnabled,
+                voronoiAccessedFillEnabled = input.settings.voronoiAccessedFillEnabled,
+                voronoiAccessedFillColorHex = input.settings.voronoiAccessedFillColorHex,
+                voronoiAccessedFillOpacity = input.settings.voronoiAccessedFillOpacity,
+                accessedStationIds = if (input.settings.voronoiAccessedFillEnabled) accessedIds else emptySet(),
             )
             ComputedHome(
                 payload = payload,
@@ -699,6 +925,8 @@ class HomeViewModel @Inject constructor(
                 accessedIds = accessedIds,
                 targetIds = targetIds,
                 extraCount = cachedExtraStationCount,
+                attributeFallback = attributeFallback,
+                attributeDataAvailable = cachedAttributeDataAvailable,
             )
         }
 
@@ -730,6 +958,15 @@ class HomeViewModel @Inject constructor(
                 showingTrackPoints = input.trackPts.isNotEmpty(),
                 availableEngines = renderersByEngine.keys.sorted(),
                 extraStationCount = computed.extraCount,
+                attributeColorFallbackActive = computed.attributeFallback,
+                attributeDataAvailable = computed.attributeDataAvailable,
+                // A live tracking fix supersedes the one-shot marker/chip.
+                oneShotFix = if (input.tracking.trackingState == TrackingState.Running) null else it.oneShotFix,
+                oneShotStaleAgeMinutes = if (input.tracking.trackingState == TrackingState.Running) {
+                    null
+                } else {
+                    it.oneShotStaleAgeMinutes
+                },
             )
         }
     }
@@ -737,7 +974,6 @@ class HomeViewModel @Inject constructor(
     private data class PrimaryInput(
         val tracking: TrackingUiSnapshot,
         val settings: AppSettings,
-        val camera: MapCameraState,
         val isDark: Boolean,
         val trackPts: List<GeoPoint>,
         val selectedId: String?,
@@ -767,5 +1003,38 @@ class HomeViewModel @Inject constructor(
         val accessedIds: Set<String>,
         val targetIds: Set<String>,
         val extraCount: Int,
+        val attributeFallback: Boolean,
+        val attributeDataAvailable: Boolean,
+    )
+
+    private data class LineInfo(
+        val colorHex: String?,
+        val isExtra: Boolean,
+        val name: String,
+        val companyName: String?,
+    )
+
+    private data class PinsMemoKey(
+        val gridIdentity: Int,
+        val bounds: BoundingBox,
+        val accessedIds: Set<String>,
+        val targetIds: Set<String>,
+        val accessesFingerprint: Int,
+        val nearestStationId: String?,
+        val selectedStationId: String?,
+        val showArchived: Boolean,
+        val showExtra: Boolean,
+    )
+
+    private data class LinesMemoKey(
+        val bounds: BoundingBox,
+        val showExtra: Boolean,
+        val lineInfoIdentity: Int,
+    )
+
+    private data class VoronoiMemoKey(
+        val gridIdentity: Int,
+        val viewport: BoundingBox,
+        val extraSeedIds: List<String>,
     )
 }

@@ -54,6 +54,7 @@
 | `primary_line_id` | TEXT | NOT NULL | 代表路線ID（登録順先頭 `lines[0]` に対応） |
 | `primary_line_name` | TEXT | NOT NULL | 代表路線名キャッシュ |
 | `line_count` | INTEGER | NOT NULL DEFAULT 1 | 所属路線数（「ほかN路線」表示用） |
+| `ekimemo_attr` | TEXT | NULL | 駅メモ属性（`ECO` / `HEAT` / `COOL` / `UNKNOWN`、enum名で保存）。**表示目的に限り解禁**（駅アイコン色等。属性相性・スコア計算等のゲームロジックは対象外）。`NULL` = 未取込（`extra` 独自駅、またはスキーマv3以前に構築されたDB）で、`UNKNOWN`（main廃駅）とは区別する。スキーマv3で追加（`MIGRATION_2_3`） |
 - インデックス：`idx_stations_active_coords(is_ekimemo_active, lat, lng)`, `idx_stations_search(search_text)`, `idx_stations_pref(prefecture_code, is_ekimemo_active)`
 
 ### 2.4 `station_lines`（駅×路線 多対多中間テーブル）
@@ -142,6 +143,8 @@
    - **正本（`out/main/`）**：`https://raw.githubusercontent.com/Seo-4d696b75/station_database/v{version}/out/main/json.zip`（`is_ekimemo_active = 1`、`active_station_count` は `out/main/` 基準で `!it.closed` を集計）
    - **`extra` 有効時（案B確定：`main` + `extra` 2本取得）**：同バージョンの `https://raw.githubusercontent.com/Seo-4d696b75/station_database/v{version}/out/extra/json.zip` も取得し、**`extra == true` の駅・路線・該当ポリラインのみを追加取込**（`is_ekimemo_active = 0`。判定は必ず `closed` ではなく `extra` フラグを使用。`out/main/` 側の `primary_line_id`・`active_station_count`・`line_count` は変更しない。詳細は [01_station_db_mapping.md](01_station_db_mapping.md) §6.6）。
    - 併せて `https://raw.githubusercontent.com/Seo-4d696b75/station_database/v{version}/src/company.csv` をベストエフォート取得し `company_code` で JOIN（失敗時は `NULL`）。
+   - 駅メモ属性 `attr` は同一ZIP内のフィールドで、新規通信・新規出典なしに取り込む。ホワイトリスト検証（`eco` / `heat` / `cool` / `unknown` のみ採用、未知値・欠損は `NULL`）し、`out/main/` の駅のみ `ekimemo_attr` へ保存する。`extra` 独自駅は常に `NULL`。
+   - **属性カバレッジと同一バージョン強制再取得**：スキーマv2以前のDB（同梱seed含む）をv3へマイグレーションした直後は全駅 `ekimemo_attr = NULL` で、通常の更新フローは同一バージョンの再取得をスキップする。`StationDatabaseHolder.getEkimemoAttrCoverage()` の `needsSameVersionRefetch`（有効駅あり・属性あり0件）が真のときだけ、UIは明示操作による同一バージョン再取得（`StationDbEtlClient.downloadAndBuildStagingDb(forceRedownload = true)` → `swapFromStaging`）を提示してよい。自動ダウンロードはしない（通信同意）。未取得の間、属性表示は通常色へフォールバックする。
 3. テンポラリ `station_staging.db` へバッチトランザクション（`encoded_coords` 含め Room パラメータバインド必須）でインポート＆インデックス作成（`room_master_table` 含め Room スキーマ一致）。
 4. `stations > 0`, `lines > 0`, `PRAGMA quick_check == "ok"` を検証。
 5. `StationDatabaseHolder` による読み書きロック排他制御（`:core:common` の `ReadWriteMutex`。**DAO読み取りは並行実行可・ネスト可**、初期化/スワップ/クローズは書込ロックで直列化）：
@@ -154,11 +157,11 @@
 バックアップ対象の `AppSettings` と、端末ローカル一時UI・内部状態の `DeviceLocalState` を別ファイルに分離する。
 
 ### 5.1 `AppSettings`（JSONバックアップ対象）
-- **測位・記録**：`minIntervalMs: Long` (`3000L`, 許容 `200L..300_000L`), `minDistanceMeters: Float` (`10f`, 下限 `0f`), `autoFillEnabled` (`true`), `autoFillAllowWarp` (`true`), `autoFillMaxAccuracyMeters` (`100f`), `trackLogEnabled` (`false`), `trackLogMinIntervalMs` (`5000L`), `trackLogMinDistanceMeters` (`20f`), `trackLogAccuracyFilterMeters` (`100f`), `trackRetentionDays` (`30` / `-1`無制限), `trackMaxSizeMb` (`50` / `-1`無制限)
+- **測位・記録**：`minIntervalMs: Long` (`3000L`, 許容 `200L..300_000L`), `minDistanceMeters: Float` (`10f`, 下限 `0f`), `autoFillEnabled` (`true`), `autoFillAllowWarp` (`true`), `autoFillMaxAccuracyMeters` (`100f`), `trackLogEnabled` (`false`), `trackLogMinIntervalMs` (`5000L`), `trackLogSyncIntervalWithLocation` (`false`。ON時は移動記録の最小間隔を測位間隔 `minIntervalMs` と同一化し、実効間隔として記録判定に使う。最小距離・誤差フィルタは別設定のまま), `trackLogMinDistanceMeters` (`20f`), `trackLogAccuracyFilterMeters` (`100f`), `trackRetentionDays` (`30` / `-1`無制限), `trackMaxSizeMb` (`50` / `-1`無制限)
 - **計算・抽出**：`distanceMode` (`SIMPLE_APPROX` / `GEODESIC_VINCENTY`), `nearbyLimitType` (`COUNT` / `RADIUS` / `BOTH`), `nearbyStationCount` (`12`), `nearbyRadiusKm` (`10.0`)
 - **高度な設定（参考表示・拡張データ）**：`showArchivedAccessedStations` (`false`), `includeExtraDataset` (`false`), `showExtraClosedStations` (`false`)（UI制御は `docs/04` §4 参照）
 - **地図・外観**：`mapEngine` (`MAPLIBRE` / `GOOGLE_MAPS`), `lightStyleUrl`, `darkStyleUrl`, `themeMode` (`SYSTEM` / `LIGHT` / `DARK`), `showVoronoi` (`true`), `showRadarCircles` (`false`。Phase 4.5で既定OFFへ変更), `showLinePolylines` (`true`)
-- **通知・TTS・オーバーレイ**：`reNotifyCooldownMinutes` (`5`), `distinctAccessNotification` (`true`), `defaultTargetRadiusMeters` (`500`), `ttsEnabled` (`false`), `ttsTargetFilter` (`TtsTargetFilter.ALL` / `UNACCESSED_ONLY` / `TARGET_ONLY`), `ttsAlwaysReadTargetAlert` (`true`), `ttsPreferKana` (`true`), `ttsSpeechRate` (`1.0f`), `bannerOverlayEnabled` (`true`), `bannerDurationSec` (`4`), `miniHudEnabled` (`false`), `miniHudAlpha` (`0.85f`), `miniHudTapAction` (`OPEN_APP` / `EXPAND_RADAR` / `EXPAND_MAPLIBRE`), `suppressWhenTargetAppForeground` (`true`), `targetAppPackages` (`Set<String>`)
+- **通知・TTS・オーバーレイ**：`reNotifyCooldownMinutes` (`5`。同一駅通知クールダウン), `reNotifyMode` (`FIXED` / `RANDOM` / `OFF`、既定 `FIXED`), `reNotifyFixedMinutes` (`5`), `reNotifyRandomMinMinutes` (`3`), `reNotifyRandomMaxMinutes` (`8`), `reNotifyWithBannerAndTts` (`false`), `vibrationPattern` (`DOUBLE` 既定。`NONE` / `SHORT` / `DOUBLE` / `LONG` / `TRIPLE`), `distinctAccessNotification` (`true`), `defaultTargetRadiusMeters` (`500`), `ttsEnabled` (`false`), `ttsTargetFilter` (`TtsTargetFilter.ALL` / `UNACCESSED_ONLY` / `TARGET_ONLY`), `ttsAlwaysReadTargetAlert` (`true`), `ttsPreferKana` (`true`), `ttsSpeechRate` (`1.0f`), `bannerOverlayEnabled` (`true`), `bannerDurationSec` (`4`), `miniHudEnabled` (`false`), `miniHudAlpha` (`0.85f`), `miniHudTapAction` (`OPEN_APP` / `EXPAND_RADAR` / `EXPAND_MAPLIBRE`), `suppressWhenTargetAppForeground` (`true`), `targetAppPackages` (`Set<String>`)
 - **特権（`privileged`のみ）**：`privilegeBackend` (`AUTO` / `ROOT_ONLY` / `SHIZUKU_ONLY` / `DISABLED`), `autoStartOnBoot` (`false`), `lmkdProtectionEnabled` (`false`), `realtimeForegroundMonitor` (`false`), `wifiScanThrottleDisabled` (`false`), `stationaryThrottleDisabled` (`false`)
 - **自己更新（`direct`のみ）**：`autoCheckAppUpdates` (`true`), `dismissedUpdateVersionCode` (`0`)
 

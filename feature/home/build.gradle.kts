@@ -29,6 +29,8 @@ dependencies {
     implementation(project(":core:database"))
     implementation(project(":core:engine"))
     implementation(project(":core:map"))
+    // Shared colour-mode / HSV picker components (see LayerColorSheets wrapper).
+    implementation(project(":core:ui"))
     implementation(project(":feature:tracking"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

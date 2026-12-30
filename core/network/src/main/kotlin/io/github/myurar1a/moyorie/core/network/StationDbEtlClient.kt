@@ -115,16 +115,30 @@ class StationDbEtlClient(
         }
     }.getOrDefault(emptyMap())
 
+    /**
+     * Downloads [versionTag] and builds the staging DB.
+     *
+     * Rebuilding the same version normally reuses the in-memory dataset
+     * cache without re-downloading. Pass [forceRedownload] for an explicit
+     * same-version re-fetch (e.g. populating `stations.ekimemo_attr` on a
+     * database migrated from schema v2, where the caller has already
+     * decided via `EkimemoAttrCoverage.needsSameVersionRefetch` that the
+     * user asked for it): the ZIPs are downloaded again even when cached.
+     * The caller is responsible for swapping the staging DB in via
+     * `StationDatabaseHolder.swapFromStaging`, and for not skipping this
+     * call just because the installed version already matches.
+     */
     suspend fun downloadAndBuildStagingDb(
         context: Context,
         stagingFile: File,
         versionTag: String,
         includeExtra: Boolean,
         updatedAtMs: Long,
+        forceRedownload: Boolean = false,
     ): BuiltMasterDataset = etlMutex.withLock {
         primeCommittedEtagesFromStore()
         val key = DatasetKey(versionTag, includeExtra)
-        cachedDataset?.takeIf { it.first == key }?.let { (_, built) ->
+        cachedDataset?.takeIf { !forceRedownload && it.first == key }?.let { (_, built) ->
             writeDatasetToStagingDb(context, stagingFile, built)
             commitPendingEtages(versionTag, includeExtra)
             return@withLock built

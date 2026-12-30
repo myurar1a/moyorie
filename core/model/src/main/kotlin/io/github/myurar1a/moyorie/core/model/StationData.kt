@@ -23,6 +23,8 @@ data class Station(
     val primaryLineId: String,
     val primaryLineName: String,
     val lineCount: Int,
+    /** Ekimemo attribute for display only; null when absent upstream. */
+    val ekimemoAttr: EkimemoAttr? = null,
 )
 
 @Serializable

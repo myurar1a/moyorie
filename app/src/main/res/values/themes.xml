@@ -1,5 +1,8 @@
 <resources>
     <style name="Theme.Moyorie" parent="android:Theme.DeviceDefault.DayNight">
         <item name="android:forceDarkAllowed">false</item>
+        <!-- No platform ActionBar: each tab draws its own chrome. -->
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

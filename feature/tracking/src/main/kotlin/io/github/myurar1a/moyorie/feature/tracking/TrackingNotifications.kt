@@ -155,6 +155,41 @@ object TrackingNotifications {
         notifySafely(context, NOTIFICATION_ID_STATION, notification)
     }
 
+    /**
+     * Repeating re-notify timer notification for the station that is still
+     * nearest. Reuses the station channel and [NOTIFICATION_ID_STATION] so
+     * it replaces the change notification instead of stacking. The distance
+     * is the last fix's distance; [elapsedMinutes] is how long the station
+     * has been nearest.
+     */
+    fun postReNotifyNotification(
+        context: Context,
+        nearest: NearbyStation,
+        isAccessed: Boolean,
+        distinctAccessNotification: Boolean,
+        silent: Boolean,
+        elapsedMinutes: Long,
+    ) {
+        if (!canPostNotifications(context)) return
+        val channelId = if (!isAccessed || !distinctAccessNotification) {
+            CHANNEL_UNACCESSED
+        } else {
+            CHANNEL_ACCESSED
+        }
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("${nearest.station.name}（再通知）")
+            .setContentText(
+                "${nearest.station.primaryLineName} / ${formatDistance(nearest.distanceMeters)}" +
+                    "・最寄駅になってから約${elapsedMinutes.coerceAtLeast(1L)}分",
+            )
+            .setAutoCancel(true)
+            .setSilent(silent)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
+            .build()
+        notifySafely(context, NOTIFICATION_ID_STATION, notification)
+    }
+
     fun postTargetAlertNotification(
         context: Context,
         nearest: NearbyStation,

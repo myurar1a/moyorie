@@ -55,6 +55,26 @@ object TtsSpeechPolicy {
 }
 
 /**
+ * Resolves the effective minimum interval for `track_points` recording.
+ *
+ * When `trackLogSyncIntervalWithLocation` is ON, the recording interval is
+ * unified with the location interval (`minIntervalMs`): every fix that
+ * also passes the distance/accuracy filters can be recorded, and changing
+ * the location interval changes the recording density with it. When OFF,
+ * the dedicated `trackLogMinIntervalMs` applies as before. Only the
+ * interval is unified; the minimum distance and accuracy filters keep
+ * their own settings in both modes.
+ */
+object TrackLogIntervalPolicy {
+    fun effectiveMinIntervalMs(settings: AppSettings): Long =
+        if (settings.trackLogSyncIntervalWithLocation) {
+            settings.minIntervalMs
+        } else {
+            settings.trackLogMinIntervalMs
+        }.coerceAtLeast(0L)
+}
+
+/**
  * Independent recording filter for `track_points` so nearest-station judgment (which allows warps
  * by default) stays completely decoupled from GPS track logging.
  */
@@ -71,7 +91,8 @@ class TrackLogFilter {
         }
         val dtMs = fix.timeMs - prev.timeMs
         val distM = SimpleApproxDistanceCalculator.distanceMeters(prev.lat, prev.lng, fix.lat, fix.lng)
-        return if (dtMs >= settings.trackLogMinIntervalMs && distM >= settings.trackLogMinDistanceMeters) {
+        val effectiveMinIntervalMs = TrackLogIntervalPolicy.effectiveMinIntervalMs(settings)
+        return if (dtMs >= effectiveMinIntervalMs && distM >= settings.trackLogMinDistanceMeters) {
             lastRecordedFix = fix
             true
         } else {

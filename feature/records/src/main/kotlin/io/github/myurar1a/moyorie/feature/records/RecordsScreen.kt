@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +44,7 @@ import io.github.myurar1a.moyorie.core.database.backup.CsvResolutionResult
 import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.Station
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,8 +71,13 @@ fun RecordsScreen(
     modifier: Modifier = Modifier,
 ) {
     // Default sub-tab MUST be ACCESS_HISTORY per real-device feedback #11.
-    var selectedTab by rememberSaveable { mutableStateOf(uiState.defaultTab) }
+    // Sub-tabs are swipeable via HorizontalPager (compose foundation,
+    // already a transitive dependency through material3); the tab row
+    // and the pager share the pager state as the single source of truth.
     val tabs = RecordsTab.entries
+    val pagerState = rememberPagerState(initialPage = uiState.defaultTab.index) { tabs.size }
+    val selectedTab = tabs[pagerState.currentPage]
+    val coroutineScope = rememberCoroutineScope()
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -86,7 +95,9 @@ fun RecordsScreen(
                 tabs.forEach { tab ->
                     Tab(
                         selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
+                        onClick = {
+                            coroutineScope.launch { pagerState.animateScrollToPage(tab.index) }
+                        },
                         text = { Text(tab.label) },
                     )
                 }
@@ -111,30 +122,36 @@ fun RecordsScreen(
                 }
             }
 
-            when (selectedTab) {
-                RecordsTab.ACCESS_HISTORY -> AccessHistorySection(
-                    history = uiState.accessHistory,
-                    onOpenOnMap = onOpenStationOnMap,
-                    onDelete = onDeleteAccess,
-                )
-                RecordsTab.TRACK_LOGS -> TrackLogSection(
-                    uiState = uiState,
-                    onViewSession = onViewTrackSessionOnMap,
-                    onDeleteSession = onDeleteTrackSession,
-                    onDeleteAll = onDeleteTrackPoints,
-                )
-                RecordsTab.ACHIEVEMENT -> AchievementSection(uiState.summary)
-                RecordsTab.SEARCH_AND_MANAGE -> SearchAndBackupSection(
-                    uiState = uiState,
-                    onSearchQueryChanged = onSearchQueryChanged,
-                    onToggleManualAccess = onToggleManualAccess,
-                    onToggleTarget = onToggleTarget,
-                    onExportJson = onExportJsonClick,
-                    onImportJson = onImportJsonClick,
-                    onPickCsv = onPickCsvClick,
-                    onRunDryRun = onRunCsvDryRun,
-                    onCommitCsv = onCommitCsv,
-                )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1,
+            ) { page ->
+                when (tabs[page]) {
+                    RecordsTab.ACCESS_HISTORY -> AccessHistorySection(
+                        history = uiState.accessHistory,
+                        onOpenOnMap = onOpenStationOnMap,
+                        onDelete = onDeleteAccess,
+                    )
+                    RecordsTab.TRACK_LOGS -> TrackLogSection(
+                        uiState = uiState,
+                        onViewSession = onViewTrackSessionOnMap,
+                        onDeleteSession = onDeleteTrackSession,
+                        onDeleteAll = onDeleteTrackPoints,
+                    )
+                    RecordsTab.ACHIEVEMENT -> AchievementSection(uiState.summary)
+                    RecordsTab.SEARCH_AND_MANAGE -> SearchAndBackupSection(
+                        uiState = uiState,
+                        onSearchQueryChanged = onSearchQueryChanged,
+                        onToggleManualAccess = onToggleManualAccess,
+                        onToggleTarget = onToggleTarget,
+                        onExportJson = onExportJsonClick,
+                        onImportJson = onImportJsonClick,
+                        onPickCsv = onPickCsvClick,
+                        onRunDryRun = onRunCsvDryRun,
+                        onCommitCsv = onCommitCsv,
+                    )
+                }
             }
         }
     }

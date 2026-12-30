@@ -83,6 +83,20 @@ object SettingsRules {
     fun clampTtsSpeechRate(v: Float): Float = v.coerceIn(0.5f, 2.0f)
     fun clampBannerDurationSec(v: Int): Int = v.coerceIn(1, 15)
 
+    /**
+     * Validates the random re-notification interval bounds. Returns an
+     * error message when the pair must not be saved, or null when valid.
+     * Bounds are minutes in 1..120 and the lower bound must be strictly
+     * below the upper bound.
+     */
+    fun validateReNotifyRandomRange(minMinutes: Int, maxMinutes: Int): String? = when {
+        minMinutes !in 1..120 || maxMinutes !in 1..120 ->
+            "再通知の間隔は1〜120分で設定してください"
+        minMinutes >= maxMinutes ->
+            "下限は上限より小さい値にしてください（現在: 下限${minMinutes}分 / 上限${maxMinutes}分）"
+        else -> null
+    }
+
     fun buildLicenseCreditsText(includesExtra: Boolean): String = buildString {
         appendLine("ライセンス: CC BY-SA 4.0（クリエイティブ・コモンズ 表示 - 継承 4.0 国際）")
         appendLine("データ元: Seo-4d696b75/station_database")
@@ -90,6 +104,7 @@ object SettingsRules {
         if (includesExtra) {
             appendLine("拡張データ出典: wikipedia - 日本の廃止鉄道路線")
         }
+        appendLine("アイコン: Material Symbols（Google, Apache License 2.0）を改変して使用")
         appendLine("免責: 正確性・最新性の保証なし。生命・安全に関わる用途への適用を禁止します。")
         append("プライバシー: 位置情報・移動ログ・アクセス記録・設定はすべて端末内のみで処理され、外部サーバーへ送信されません。")
     }

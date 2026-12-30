@@ -59,6 +59,33 @@ class StationDbEtlTest {
         return out.toByteArray()
     }
 
+    /** Two stored (uncompressed) local-file entries sharing one name. */
+    private fun buildDuplicateEntryZipBytes(name: String, content: String): ByteArray {
+        val nameBytes = name.toByteArray(Charsets.UTF_8)
+        val data = content.toByteArray(Charsets.UTF_8)
+        val crc = java.util.zip.CRC32().apply { update(data) }.value
+        val out = ByteArrayOutputStream()
+        repeat(2) {
+            val header = java.nio.ByteBuffer.allocate(30)
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            header.putInt(0x04034b50) // local file header signature
+            header.putShort(20) // version needed
+            header.putShort(0x0800) // UTF-8 filename flag
+            header.putShort(0) // stored
+            header.putShort(0) // mod time
+            header.putShort(0x21) // mod date (1980-01-01)
+            header.putInt(crc.toInt())
+            header.putInt(data.size)
+            header.putInt(data.size)
+            header.putShort(nameBytes.size.toShort())
+            header.putShort(0) // extra length
+            out.write(header.array())
+            out.write(nameBytes)
+            out.write(data)
+        }
+        return out.toByteArray()
+    }
+
     private fun mainZipBytes(): ByteArray = buildZipBytes(
         mapOf(
             "json/tree.json" to """{"ignored":true}""",
@@ -67,8 +94,8 @@ class StationDbEtlTest {
                 {"code":99349,"id":623,"name":"鉄道院中央本線","name_kana":"てつどういんちゅうおうほんせん","station_size":1,"closed":true}
             ]""",
             "json/station.json" to """[
-                {"code":100201,"id":1,"name":"東京","original_name":"東京","name_kana":"とうきょう","closed":false,"lat":35.6812,"lng":139.7671,"prefecture":13,"lines":[1002]},
-                {"code":1110107,"id":7,"name":"仁山","original_name":"仁山","name_kana":"にやま","closed":true,"lat":41.9300,"lng":140.6352,"prefecture":1,"lines":[99349]}
+                {"code":100201,"id":1,"name":"東京","original_name":"東京","name_kana":"とうきょう","closed":false,"lat":35.6812,"lng":139.7671,"prefecture":13,"lines":[1002],"attr":"eco"},
+                {"code":1110107,"id":7,"name":"仁山","original_name":"仁山","name_kana":"にやま","closed":true,"lat":41.9300,"lng":140.6352,"prefecture":1,"lines":[99349],"attr":"unknown"}
             ]""",
             "json/line/1002.json" to """{
                 "code":1002,"id":585,
@@ -102,7 +129,7 @@ class StationDbEtlTest {
             "json/station.json" to """[
                 {"code":100201,"id":1,"name":"東京","original_name":"東京","name_kana":"とうきょう","closed":false,"lat":35.6812,"lng":139.7671,"prefecture":13,"lines":[99349,1002],"extra":false},
                 {"code":1110107,"id":7,"name":"仁山","original_name":"仁山","name_kana":"にやま","closed":true,"lat":41.9300,"lng":140.6352,"prefecture":1,"lines":[99349],"extra":false},
-                {"code":9923406,"id":20747,"name":"小名浜","original_name":"小名浜","name_kana":"おなはま","closed":false,"lat":36.9471,"lng":140.9045,"prefecture":7,"lines":[99234],"extra":true}
+                {"code":9923406,"id":20747,"name":"小名浜","original_name":"小名浜","name_kana":"おなはま","closed":false,"lat":36.9471,"lng":140.9045,"prefecture":7,"lines":[99234],"attr":"heat","extra":true}
             ]""",
             "json/line/1002.json" to """{
                 "code":1002,"id":585,"extra":false,
@@ -183,16 +210,22 @@ class StationDbEtlTest {
         assertEquals("585", tokyo.primaryLineId)
         assertEquals(1, tokyo.lineCount)
         assertEquals(1, tokyo.isEkimemoActive)
+        // Display-only attribute imported from main attr (enum-name storage).
+        assertEquals("ECO", tokyo.ekimemoAttr)
 
         // main closed station #7 stays is_ekimemo_active=1, is_real_closed=1
         val niyama = built.stations.first { it.stationId == "7" }
         assertEquals(1, niyama.isEkimemoActive)
         assertEquals(1, niyama.isRealClosed)
+        // UNKNOWN is a real imported value, distinct from NULL.
+        assertEquals("UNKNOWN", niyama.ekimemoAttr)
 
         // extra=true && closed=false station #20747 & line #2063 MUST be is_ekimemo_active=0
         val onahama = built.stations.first { it.stationId == "20747" }
         assertEquals(0, onahama.isEkimemoActive)
         assertEquals(0, onahama.isRealClosed)
+        // Extra-only stations never carry an attribute, even if present.
+        assertNull(onahama.ekimemoAttr)
         val rinkai = built.lines.first { it.lineId == "2063" }
         assertEquals(0, rinkai.isEkimemoActive)
         assertNull(rinkai.colorHex)
@@ -208,6 +241,13 @@ class StationDbEtlTest {
             assertEquals(1, polys.size)
             assertEquals("""iykuEesznYHv@bAdLzBjV\fD""", polys.first().encodedCoords)
             assertEquals("ok", holder.quickCheck())
+            // Both main stations carry an attribute: full coverage, so no
+            // same-version re-fetch is needed for attribute display.
+            val coverage = holder.getEkimemoAttrCoverage()
+            assertEquals(2, coverage.activeStationCount)
+            assertEquals(2, coverage.attributedStationCount)
+            assertTrue(coverage.hasAnyAttr)
+            assertTrue(!coverage.needsSameVersionRefetch)
         } finally {
             holder.close()
         }
@@ -243,16 +283,12 @@ class StationDbEtlTest {
                 ByteArrayInputStream(buildZipBytes(mapOf("json/line.json" to "[]"))),
             )
         }
-        val dup = ByteArrayOutputStream()
-        ZipOutputStream(dup).use { zos ->
-            repeat(2) {
-                zos.putNextEntry(ZipEntry("json/station.json"))
-                zos.write("[]".toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-            }
-        }
+        // ZipOutputStream refuses duplicate entries itself, so hand-craft
+        // two stored local-file entries with the same name to exercise the
+        // parser's own duplicate check.
+        val dup = buildDuplicateEntryZipBytes("json/station.json", "[]")
         assertThrows(IllegalArgumentException::class.java) {
-            StationDbZipParser.parseZipStream(ByteArrayInputStream(dup.toByteArray()))
+            StationDbZipParser.parseZipStream(ByteArrayInputStream(dup))
         }
     }
 
@@ -326,6 +362,23 @@ class StationDbEtlTest {
         )
         assertEquals(requestsAfterBuild, server.requestCount)
         assertTrue(staging2.isFile && staging2.length() > 0L)
+
+        // Explicit same-version re-fetch bypasses the cache and downloads
+        // the ZIP again (attribute population on a migrated database).
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(mainZipBytes())))
+        server.enqueue(MockResponse().setResponseCode(404)) // company.csv
+        val staging3 = File(tempFolder.newFolder("etag_etl3"), "station_staging.db")
+        client.downloadAndBuildStagingDb(
+            context = context,
+            stagingFile = staging3,
+            versionTag = "v20261225",
+            includeExtra = false,
+            updatedAtMs = 1_798_156_800_000L,
+            forceRedownload = true,
+        )
+        assertEquals(requestsAfterBuild + 2, server.requestCount)
+        server.takeRequest() // main zip
+        server.takeRequest() // company.csv
 
         // After the successful build the committed ETag is sent and a 304
         // short-circuits the check.

@@ -60,11 +60,24 @@ class SettingsRulesTest {
     }
 
     @Test
+    fun reNotifyRandomRangeValidation() {
+        assertNull(SettingsRules.validateReNotifyRandomRange(3, 8))
+        assertNull(SettingsRules.validateReNotifyRandomRange(1, 120))
+        // Lower bound must be strictly below the upper bound.
+        assertTrue(SettingsRules.validateReNotifyRandomRange(8, 8) != null)
+        assertTrue(SettingsRules.validateReNotifyRandomRange(9, 8) != null)
+        assertTrue(SettingsRules.validateReNotifyRandomRange(0, 8) != null)
+        assertTrue(SettingsRules.validateReNotifyRandomRange(3, 121) != null)
+    }
+
+    @Test
     fun subSecondNoteAndLicenseCreditsMatchSpec() {
         assertTrue(SettingsRules.shouldShowSubSecondNote(999L))
         assertFalse(SettingsRules.shouldShowSubSecondNote(1_000L))
 
         val mainCredits = SettingsRules.buildLicenseCreditsText(includesExtra = false)
+        assertTrue(mainCredits.contains("Material Symbols"))
+        assertTrue(mainCredits.contains("Apache License 2.0"))
         assertTrue(mainCredits.contains("CC BY-SA 4.0"))
         assertFalse(mainCredits.contains("wikipedia"))
 

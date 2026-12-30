@@ -283,6 +283,7 @@ GeoJSON `FeatureCollection` 形式（全634ファイル、`additionalProperties:
 | `primary_line_id` | TEXT NOT NULL | `lineIdByCode[station.lines[0]].toString()` | **注意**：`station.code / 100 != lines[0]` の駅が92駅あるため `code` からの逆算禁止 |
 | `primary_line_name` | TEXT NOT NULL | `lineByCode[station.lines[0]].name` | `line.json` ルックアップ必須 |
 | `line_count` | INTEGER NOT NULL | `station.lines.size`（`extra` 併用時に `main` 一致させる場合は `extra == false` のみカウント） | `>= 1`（§6-5 参照） |
+| `ekimemo_attr` | TEXT NULL | `station.attr` をホワイトリスト検証して enum名へ変換（`eco`→`ECO` / `heat`→`HEAT` / `cool`→`COOL` / `unknown`→`UNKNOWN`、未知値・欠損は `NULL`） | **表示目的に限り解禁**（ゲームロジック対象外）。`out/main/` の駅のみ保存し、`extra == true` 駅は常に `NULL`。`NULL`（未取込）と `UNKNOWN`（main廃駅385件）を区別する。スキーマv3（`MIGRATION_2_3`） |
 
 ### 3.4 `station_lines`（元データ：`json/station.json` の `lines[]` ＋ `json/line/{code}.json` の `station_list[]`）
 | `docs/01` カラム | 型 | 取得元 / 導出式 | 備考 |
@@ -309,6 +310,7 @@ GeoJSON `FeatureCollection` 形式（全634ファイル、`additionalProperties:
 - **`is_real_closed`**：`if (station.closed) 1 else 0`。
 - **`color_hex`**：`line.color?.takeIf { Regex("^#[0-9A-F]{6}$").matches(it) }`（欠損時は `NULL` 保存、描画時にライト `#546E7A` / ダーク `#90A4AE` へフォールバック）。
 - **`display_order` / `order_in_line` / `sort_order`**：いずれも元JSON配列の0始まり添字をそのまま保持。
+- **`ekimemo_attr`**：`main` 駅は `attr` のホワイトリスト変換（未知値・欠損は `NULL`）、`extra` 独自駅は常に `NULL`。表示目的のみに使用する。
 
 ---
 
@@ -364,7 +366,7 @@ Phase 0 調査で抽出した論点のうち、#1〜#9, #11 は確定済み（`d
 - **未確定／参考注記（実装時は推測で仕様を広げない）**：
   - `lines.sort_order` および `station.json` の `lines[]` 順序は公式Wiki・スキーマ上の意味保証がない（配列順をそのまま保持）。
   - `station.id` は過去に `v20250430` で16進6桁文字列→整数へ変更された履歴あり（`TEXT` 型にして耐性確保）。
-  - 未マッピング項目（`station.open_date`/`closed_date`/`postal_code`/`address`/`voronoi`/`attr`, `line.symbol`/`closed_date`/`company_code`, `line_detail.station_list[].numbering`）は保持対象外（ただし `name_formal` は `lines.name_formal` へ保存し路線検索対象とする。スキーマv2）。
+  - 未マッピング項目（`station.open_date`/`closed_date`/`postal_code`/`address`/`voronoi`, `line.symbol`/`closed_date`/`company_code`, `line_detail.station_list[].numbering`）は保持対象外（ただし `name_formal` は `lines.name_formal` へ保存し路線検索対象とする。スキーマv2。`station.attr` は表示目的に限り `stations.ekimemo_attr` へ保存する。スキーマv3）。
   - 駅座標の0.5m未満近接グループ有無は未計測（完全一致座標は `v20261225` で0グループ、`:core:engine` のクラスタリングで対応）。
 
 ---
@@ -416,7 +418,7 @@ Phase 0 調査で抽出した論点のうち、#1〜#9, #11 は確定済み（`d
 - **`extra: true` 駅（2,067件）**：
   - `closed`：`true` **2,066件** / **`false` 1件（`id: 20747` 小名浜、`code: 9923406`）**。
     - ※重要：`is_ekimemo_active` の判定に `closed` を使ってはならず、必ず `extra` フラグを使用すること。また `active_station_count` は **`!it.extra && !it.closed`** で集計すること。
-  - `attr`：**0 / 2,067件**（全件省略）。
+  - `attr`：**0 / 2,067件**（全件省略）。ETLでも `extra` 独自駅の `ekimemo_attr` は常に `NULL` とする。
   - `open_date`：1,732件 / `closed_date`：2,030件 / `postal_code`：2,067件 / `address`：2,067件。
   - `voronoi`：`Polygon` 2,062 / `LineString` 5。
   - 座標範囲：`lat 31.289472..45.403056`、`lng 129.620563..145.211389`（44都道府県）。

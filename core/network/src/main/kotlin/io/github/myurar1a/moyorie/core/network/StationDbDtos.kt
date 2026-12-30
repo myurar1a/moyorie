@@ -21,6 +21,12 @@ data class RawStationDto(
     val lng: Double,
     val prefecture: Int,
     val lines: List<Int>,
+    /**
+     * Station-memory attribute, display purposes only. Present on every
+     * main-dataset station (`eco` / `heat` / `cool` / `unknown`); omitted
+     * for extra-only stations. Validate via [EkimemoAttrParser] before use.
+     */
+    val attr: String? = null,
     val extra: Boolean = false,
 )
 

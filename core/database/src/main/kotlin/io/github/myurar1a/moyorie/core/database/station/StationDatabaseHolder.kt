@@ -85,6 +85,20 @@ class StationDatabaseHolder(
     fun <T> withReadLock(block: (StationDao) -> T): T =
         runBlocking { withReadLockSuspend { dao -> block(dao) } }
 
+    /**
+     * Attribute coverage of the installed dataset. When
+     * [EkimemoAttrCoverage.needsSameVersionRefetch] is true, the UI may
+     * offer an explicit same-version re-fetch to populate
+     * `stations.ekimemo_attr`; see [EkimemoAttrCoverage].
+     */
+    suspend fun getEkimemoAttrCoverage(): EkimemoAttrCoverage =
+        withReadLockSuspend { dao ->
+            EkimemoAttrCoverage(
+                activeStationCount = dao.countActiveStations(),
+                attributedStationCount = dao.countActiveStationsWithEkimemoAttr(),
+            )
+        }
+
     fun quickCheck(): String = runBlocking {
         ensureInitialized()
         rwMutex.withReadLock {
@@ -301,7 +315,7 @@ class StationDatabaseHolder(
             StationDatabase::class.java,
             targetFile.absolutePath,
         ).setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-            .addMigrations(StationDatabase.MIGRATION_1_2)
+            .addMigrations(StationDatabase.MIGRATION_1_2, StationDatabase.MIGRATION_2_3)
         if (assetPath != null && !targetFile.exists()) {
             builder.createFromAsset(assetPath)
         }
@@ -339,7 +353,7 @@ class StationDatabaseHolder(
                 stagingFile.absolutePath,
             )
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                .addMigrations(StationDatabase.MIGRATION_1_2)
+                .addMigrations(StationDatabase.MIGRATION_1_2, StationDatabase.MIGRATION_2_3)
                 .build()
         }
 

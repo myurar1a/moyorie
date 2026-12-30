@@ -7,12 +7,18 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.os.CancellationSignal
 import android.os.Looper
+import java.util.function.Consumer
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,6 +58,17 @@ interface LocationSource {
      * re-subscribe instead of sitting in a silent "Running" state.
      */
     fun observeLocations(config: LocationStreamConfig): Flow<LocationFix>
+
+    /**
+     * One-shot current-location request (design §4.5), independent of any
+     * tracking stream: it must not start/stop tracking, and its result is
+     * for display only (never fed into recording/notification logic).
+     * Returns null on timeout ([timeoutMs]), missing permission, no enabled
+     * provider, or platform failure. Cancellation of the caller cancels the
+     * underlying platform request.
+     */
+    suspend fun getCurrentLocation(timeoutMs: Long): LocationFix?
+
     suspend fun getLastKnownLocation(): LocationFix?
     fun inspectAvailability(): LocationAvailability
 }
@@ -100,6 +117,36 @@ class AospLocationSource @Inject constructor(
             }
         }
         return candidates.maxByOrNull { it.elapsedRealtimeNanos }?.toFix()
+    }
+
+    @SuppressLint("MissingPermission")
+    override suspend fun getCurrentLocation(timeoutMs: Long): LocationFix? {
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val manager = locationManager ?: return null
+        val provider = selectProviders(manager).firstOrNull() ?: return null
+        val cancellationSignal = CancellationSignal()
+        return try {
+            withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation { cancellationSignal.cancel() }
+                    try {
+                        manager.getCurrentLocation(
+                            provider,
+                            cancellationSignal,
+                            ContextCompat.getMainExecutor(context),
+                            Consumer<Location> { location ->
+                                if (cont.isActive) cont.resume(location?.toFix())
+                            },
+                        )
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            cancellationSignal.cancel()
+            throw e
+        }
     }
 
     @SuppressLint("MissingPermission")

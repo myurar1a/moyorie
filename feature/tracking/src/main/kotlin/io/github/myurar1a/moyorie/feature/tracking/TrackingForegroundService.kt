@@ -29,6 +29,7 @@ import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.ReNotifyMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.overlay.OverlayController
 import kotlinx.coroutines.CancellationException
@@ -48,6 +49,7 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlin.random.Random
 
 /**
  * Single Source of Truth Foreground Service managing location tracking, nearest-station detection,
@@ -83,6 +85,7 @@ class TrackingForegroundService : Service() {
     @Inject lateinit var foregroundAppMonitor: ForegroundAppMonitor
     @Inject lateinit var ttsController: TrackingTtsController
     @Inject lateinit var overlayController: OverlayController
+    @Inject lateinit var vibrationController: VibrationController
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessionGate = TrackingSessionGate()
@@ -97,6 +100,29 @@ class TrackingForegroundService : Service() {
 
     private val cooldownTracker = StationNotificationCooldownTracker()
     private val trackLogFilter = TrackLogFilter()
+
+    /**
+     * Single pending re-notify timer (see [ReNotifyPolicy]). Guarded by
+     * [reNotifyLock]; lock ordering is session-gate lock -> [reNotifyLock]
+     * (arming happens inside the generation-gated fix commit), and no path
+     * takes them in the reverse order.
+     */
+    private data class PendingReNotify(
+        val armId: Long,
+        val stationId: String,
+        val generation: Long,
+        val stationSinceMs: Long,
+        val delayMinutes: Int,
+    )
+
+    private val reNotifyLock = Any()
+    private var pendingReNotify: PendingReNotify? = null
+    private var pendingReNotifyJob: Job? = null
+    private var reNotifyArmSequence: Long = 0L
+    private val reNotifyRandom: Random = Random.Default
+
+    /** When the current nearest station became nearest (elapsed display). */
+    @Volatile private var nearestStationSinceMs: Long = 0L
     private val targetAlertStates = ConcurrentHashMap<String, TargetStationAlertState>()
 
     @Volatile private var lastKnownTargetRadii: Map<String, Int?> = emptyMap()
@@ -132,6 +158,12 @@ class TrackingForegroundService : Service() {
                 try {
                     appSettingsDataStore.settings.collect { settings ->
                         currentSettings = settings
+                        // Switching the re-notify mode OFF discards the
+                        // pending timer immediately. Other interval changes
+                        // apply from the next arm (see ReNotifyPolicy).
+                        if (settings.reNotifyMode == ReNotifyMode.OFF) {
+                            cancelPendingReNotify()
+                        }
                         if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped) {
                             overlayController.syncMiniHud(this@TrackingForegroundService, settings)
                         }
@@ -203,6 +235,7 @@ class TrackingForegroundService : Service() {
 
     override fun onDestroy() {
         sessionGate.advance()
+        cancelPendingReNotify()
         locationStreamJob?.cancel()
         locationStreamJob = null
         if (screenReceiverRegistered) {
@@ -245,6 +278,8 @@ class TrackingForegroundService : Service() {
 
     private fun startTracking(trigger: StartTrigger) {
         sessionGate.advance()
+        cancelPendingReNotify()
+        nearestStationSinceMs = 0L
         currentSessionId = UUID.randomUUID().toString()
         isAudioHardeningRestricted = trigger == StartTrigger.BOOT_COMPLETED
 
@@ -285,6 +320,9 @@ class TrackingForegroundService : Service() {
         if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) return
         // Per docs/03 §2: NEVER call stopForeground() on Pause; keep WIU, previous station, cooldowns, hysteresis.
         sessionGate.advance()
+        // The re-notify timer is discarded on Pause and re-armed by the
+        // first fix after Resume (no pending timer -> ARM in decideOnFix).
+        cancelPendingReNotify()
         locationStreamJob?.cancel()
         locationStreamJob = null
         ttsController.stop()
@@ -327,6 +365,8 @@ class TrackingForegroundService : Service() {
             return
         }
         val stopGeneration = sessionGate.advance()
+        cancelPendingReNotify()
+        nearestStationSinceMs = 0L
         locationStreamJob?.cancel()
         locationStreamJob = null
         cooldownTracker.reset()
@@ -562,6 +602,10 @@ class TrackingForegroundService : Service() {
         // pause/stop advanced the generation while this fix was being
         // processed, nothing below runs.
         sessionGate.commitIfCurrent(token) {
+            val stationChanged = lastNearestStationId != station.stationId
+            if (stationChanged) {
+                nearestStationSinceMs = nowMs
+            }
             lastNearestStationId = station.stationId
             for (commit in targetCommits) {
                 targetAlertStates[commit.stationId] = commit.evaluation.nextState
@@ -578,6 +622,14 @@ class TrackingForegroundService : Service() {
                     isAccessed = isAccessed,
                     distinctAccessNotification = settings.distinctAccessNotification,
                     silent = suppressed,
+                )
+                // Vibration accompanies the notification itself (nearest
+                // change or cooldown re-fire), independent of whether the
+                // notification permission allows posting it. Suppression
+                // silences it together with sound/TTS.
+                vibrationController.vibrateForNotification(
+                    pattern = settings.vibrationPattern,
+                    isSuppressedByForegroundApp = suppressed,
                 )
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
@@ -605,6 +657,30 @@ class TrackingForegroundService : Service() {
                     ttsController.speak(utterance, settings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
                 }
+            }
+
+            // Re-notify timer: a station change re-arms even when the change
+            // notification above was cooldown-suppressed; same-station fixes
+            // keep the pending timer (see ReNotifyPolicy.decideOnFix).
+            val pending = synchronized(reNotifyLock) { pendingReNotify }
+            when (
+                ReNotifyPolicy.decideOnFix(
+                    mode = settings.reNotifyMode,
+                    stationChanged = stationChanged,
+                    newStationId = station.stationId,
+                    pendingStationId = pending?.stationId,
+                    pendingGeneration = pending?.generation,
+                    currentGeneration = token,
+                )
+            ) {
+                ReNotifyArmAction.ARM -> armReNotify(
+                    stationId = station.stationId,
+                    generation = token,
+                    stationSinceMs = nearestStationSinceMs,
+                    settings = settings,
+                )
+                ReNotifyArmAction.KEEP -> Unit
+                ReNotifyArmAction.CANCEL -> cancelPendingReNotify()
             }
 
             for (commit in targetCommits) {
@@ -653,6 +729,159 @@ class TrackingForegroundService : Service() {
                 )
             }
             updateOngoingNotification(TrackingState.Running, nearest)
+        }
+    }
+
+    /**
+     * Arms the single pending re-notify timer, replacing any previous one.
+     * The interval is resolved (and, in RANDOM mode, drawn) at arm time, so
+     * setting changes apply from the next arm and every repeat re-draws.
+     * The timer lives in the service scope: Pause/Stop/kill discard it and
+     * nothing is persisted, so a dead session never re-notifies a stale
+     * station. No exact-alarm permission is needed at minute granularity.
+     */
+    private fun armReNotify(
+        stationId: String,
+        generation: Long,
+        stationSinceMs: Long,
+        settings: AppSettings,
+    ) {
+        val delayMinutes = ReNotifyPolicy.nextDelayMinutes(settings, reNotifyRandom)
+        if (delayMinutes == null) {
+            cancelPendingReNotify()
+            return
+        }
+        synchronized(reNotifyLock) {
+            pendingReNotifyJob?.cancel()
+            val armId = ++reNotifyArmSequence
+            pendingReNotify = PendingReNotify(
+                armId = armId,
+                stationId = stationId,
+                generation = generation,
+                stationSinceMs = stationSinceMs,
+                delayMinutes = delayMinutes,
+            )
+            pendingReNotifyJob = serviceScope.launch {
+                delay(delayMinutes.toLong() * 60_000L)
+                onReNotifyTimerFired(armId)
+            }
+        }
+    }
+
+    private fun cancelPendingReNotify() {
+        synchronized(reNotifyLock) {
+            pendingReNotifyJob?.cancel()
+            pendingReNotifyJob = null
+            pendingReNotify = null
+        }
+    }
+
+    /**
+     * Clears the pending record if it is still [armId], without cancelling
+     * the job (the caller is that job). A stale record must not linger:
+     * decideOnFix would otherwise KEEP a timer that already fired.
+     */
+    private fun clearPendingReNotifyIfArm(armId: Long) {
+        synchronized(reNotifyLock) {
+            if (pendingReNotify?.armId == armId) {
+                pendingReNotify = null
+                pendingReNotifyJob = null
+            }
+        }
+    }
+
+    private suspend fun onReNotifyTimerFired(armId: Long) {
+        val pending = synchronized(reNotifyLock) {
+            pendingReNotify?.takeIf { it.armId == armId }
+        } ?: return
+        val settings = currentSettings
+        val snapshot = trackingStateHolder.snapshot.value
+        val nearest = snapshot.nearestStation
+        val shouldFire = nearest != null && ReNotifyPolicy.shouldFire(
+            mode = settings.reNotifyMode,
+            isRunning = snapshot.trackingState == TrackingState.Running,
+            pendingStationId = pending.stationId,
+            currentNearestStationId = nearest.station.stationId,
+            pendingGeneration = pending.generation,
+            currentGeneration = sessionGate.current(),
+        )
+        if (!shouldFire || nearest == null) {
+            clearPendingReNotifyIfArm(armId)
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val suppressed = settings.suppressWhenTargetAppForeground &&
+            foregroundAppMonitor.isTargetAppForeground(settings.targetAppPackages, nowMs)
+        // Access state can change while staying (manual record/delete), so
+        // re-read it instead of trusting the snapshot badge.
+        val isAccessed = userDao.getActiveAccess(pending.stationId) != null
+
+        val committed = sessionGate.commitIfCurrent(pending.generation) {
+            // Re-check under the gate: fix commits update the nearest station
+            // under the same lock, so this cannot race a station change.
+            val currentNearest = trackingStateHolder.snapshot.value.nearestStation
+            if (currentNearest?.station?.stationId != pending.stationId ||
+                trackingStateHolder.snapshot.value.trackingState != TrackingState.Running
+            ) {
+                clearPendingReNotifyIfArm(armId)
+                return@commitIfCurrent
+            }
+            // Record into the cooldown tracker so a fix arriving right after
+            // this re-notify does not immediately notify again.
+            cooldownTracker.recordNotified(pending.stationId, nowMs)
+            TrackingNotifications.postReNotifyNotification(
+                context = this,
+                nearest = currentNearest,
+                isAccessed = isAccessed,
+                distinctAccessNotification = settings.distinctAccessNotification,
+                silent = suppressed,
+                elapsedMinutes = ReNotifyPolicy.elapsedMinutes(pending.stationSinceMs, nowMs),
+            )
+            vibrationController.vibrateForNotification(
+                pattern = settings.vibrationPattern,
+                isSuppressedByForegroundApp = suppressed,
+            )
+            if (settings.reNotifyWithBannerAndTts) {
+                if (settings.bannerOverlayEnabled) {
+                    overlayController.showBanner(
+                        serviceContext = this,
+                        nearest = currentNearest,
+                        isAccessed = isAccessed,
+                        isTargetAlert = false,
+                        durationSec = settings.bannerDurationSec,
+                    )
+                }
+                if (TtsSpeechPolicy.shouldSpeakNearestStation(
+                        settings = settings,
+                        isAccessed = isAccessed,
+                        isAudioHardeningRestricted = isAudioHardeningRestricted,
+                        isSuppressedByForegroundApp = suppressed,
+                    )
+                ) {
+                    val utterance = TtsSpeechPolicy.formatStationUtterance(
+                        stationName = currentNearest.station.name,
+                        stationKana = currentNearest.station.nameKana,
+                        preferKana = settings.ttsPreferKana,
+                        isTargetAlert = false,
+                        distanceMeters = currentNearest.distanceMeters,
+                    )
+                    ttsController.speak(utterance, settings.ttsSpeechRate)
+                    trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
+                }
+            }
+            // Repeat while the same station stays nearest: re-arm with the
+            // current settings (fresh random draw in RANDOM mode). If the
+            // mode was switched OFF meanwhile, armReNotify cancels instead.
+            armReNotify(
+                stationId = pending.stationId,
+                generation = pending.generation,
+                stationSinceMs = pending.stationSinceMs,
+                settings = currentSettings,
+            )
+        }
+        if (committed == null) {
+            clearPendingReNotifyIfArm(armId)
         }
     }
 

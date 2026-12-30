@@ -28,6 +28,7 @@
    - `UserDao` の通常系 `SELECT` / `COUNT` クエリには **例外なく `WHERE is_deleted = 0`** を必須とする。
    - `DeviceLocalState`（HUD座標・`VACUUM`カウンタ等）は `AppSettings`（JSONバックアップ対象）に混ぜない。
    - ライセンスは `CC BY-SA 4.0` を採用し、クレジット・`db_metadata.license_summary` に出典（`extra` 利用時は Wikipedia 含む）と免責を明記する。
+   - 駅メモ属性（`attr`: eco / heat / cool / unknown）は**表示目的に限り解禁**（`stations.ekimemo_attr`、スキーマv3）。属性相性・スコア計算等のゲームロジックには使わない。`extra` 独自駅は常に `NULL`、`unknown`（main廃駅）と `NULL`（未取込）を区別する。
 4. **ETL照合（ゲート完了済）**：
    - `docs/01_station_db_mapping.md` で確定済みの `raw.githubusercontent.com` `latest_info*.json` ＋ タグ固定 `v{version}/out/*/json.zip`（`ZipInputStream`）方式で実装する。推測フィールド名・`.tar.gz` ソースアーカイブ方式は使わない。
 5. **UI制約の順守**：

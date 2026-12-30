@@ -14,6 +14,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -29,6 +30,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -79,6 +81,44 @@ class PlayFusedLocationSource @Inject constructor(
             null
         }
         return fusedFix ?: aospFallback.getLastKnownLocation()
+    }
+
+    @SuppressLint("MissingPermission")
+    override suspend fun getCurrentLocation(timeoutMs: Long): LocationFix? {
+        if (!isGmsAvailable()) return aospFallback.getCurrentLocation(timeoutMs)
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val tokenSource = CancellationTokenSource()
+        val startedAtMs = System.currentTimeMillis()
+        val fix = try {
+            withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+                suspendCancellableCoroutine<LocationFix?> { cont ->
+                    cont.invokeOnCancellation { tokenSource.cancel() }
+                    try {
+                        fusedClient.getCurrentLocation(
+                            Priority.PRIORITY_HIGH_ACCURACY,
+                            tokenSource.token,
+                        )
+                            .addOnSuccessListener { loc ->
+                                if (cont.isActive) cont.resume(loc?.toFix())
+                            }
+                            .addOnFailureListener {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            tokenSource.cancel()
+            throw e
+        }
+        // A GMS one-shot failure (e.g. location settings off) still gets the
+        // AOSP attempt with whatever timeout budget remains, mirroring
+        // getLastKnownLocation; the total never exceeds [timeoutMs].
+        if (fix != null) return fix
+        val remainingMs = timeoutMs - (System.currentTimeMillis() - startedAtMs)
+        return if (remainingMs > 0L) aospFallback.getCurrentLocation(remainingMs) else null
     }
 
     @SuppressLint("MissingPermission")

@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.tooling.preview.Preview
 import io.github.myurar1a.moyorie.core.model.GeoPoint
+import io.github.myurar1a.moyorie.core.model.StationPinColorMode
 import io.github.myurar1a.moyorie.core.model.VoronoiCell
 import io.github.myurar1a.moyorie.core.model.VoronoiSeed
 import kotlin.math.PI
@@ -37,6 +38,8 @@ fun MiniRadarCanvas(
     voronoiCells: List<VoronoiCell> = emptyList(),
     radiusMeters: Double = 2_000.0,
     isDarkTheme: Boolean = false,
+    pinColorMode: StationPinColorMode = StationPinColorMode.ACCESS_STATE,
+    stationPinAttrAccessOutlineEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val bgColor = if (isDarkTheme) Color(0xFF1A1F24) else Color(0xFFF5F7FA)
@@ -97,23 +100,42 @@ fun MiniRadarCanvas(
                     }
                 }
 
-                // 3. Station dots within the radar radius
+                // 3. Station dots within the radar radius, styled by the
+                // same StationPinStyleResolver as the full maps.
                 for (pin in pins) {
                     if (!pin.lat.isFinite() || !pin.lng.isFinite()) continue
                     val (dxM, dyM) = offsetMeters(pin.lat, pin.lng)
                     if (hypot(dxM, dyM) > safeRadiusMeters) continue
                     val pt = toOffset(pin.lat, pin.lng)
-                    val colorHex = MapGeoJsonBuilder.pinColor(pin.kind, pin.isNearest, pin.isSelected, isDarkTheme)
-                    val dotColor = Color(android.graphics.Color.parseColor(colorHex))
-                    val r = when {
+                    val style = MapGeoJsonBuilder.pinStyle(
+                        pin, pinColorMode, stationPinAttrAccessOutlineEnabled,
+                    )
+                    val baseR = when {
                         pin.isSelected -> 9f
                         pin.isNearest -> 8f
+                        pin.isDeleted -> 4f
                         else -> 5f
                     }
-                    drawCircle(color = dotColor, radius = r, center = pt)
-                    if (pin.isNearest || pin.isSelected) {
-                        drawCircle(color = Color.White, radius = r + 2f, center = pt, style = Stroke(width = 2f))
+                    val r = baseR * style.radiusScale
+                    style.ringArgb?.let { ringArgb ->
+                        drawCircle(
+                            color = Color(ringArgb.toInt()),
+                            radius = r * 1.55f,
+                            center = pt,
+                            style = Stroke(width = 2f),
+                        )
                     }
+                    drawCircle(
+                        color = Color(style.fillArgb.toInt()).copy(alpha = style.alpha.coerceIn(0f, 1f)),
+                        radius = r,
+                        center = pt,
+                    )
+                    drawCircle(
+                        color = Color(style.strokeArgb.toInt()),
+                        radius = r,
+                        center = pt,
+                        style = Stroke(width = style.strokeWidthPx.coerceAtLeast(1f)),
+                    )
                 }
             }
 

@@ -46,6 +46,11 @@ data class SettingsUiState(
     val updaterSupported: Boolean = false,
     val updaterChannelName: String = "store",
     val isUpdatingDb: Boolean = false,
+    /**
+     * Whether the installed station DB carries Ekimemo attribute data.
+     * Null until the first metadata refresh completes.
+     */
+    val ekimemoAttrAvailable: Boolean? = null,
     val dbStatusMessage: String? = null,
     val settingsStatusMessage: String? = null,
 )
@@ -139,10 +144,17 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
+     * Forces a station DB rebuild even when the version tag is unchanged.
+     * Used to pick up Ekimemo attribute data after the schema migration,
+     * where the regular update check would skip the download.
+     */
+    fun forceRebuildStationDb() = checkAndUpdateStationDb(forceIncludeExtra = null, forceRebuild = true)
+
+    /**
      * Online DB update using Plan B (`out/main/` authoritative, `extra == true` appended only when enabled).
      * Switching `includeExtra` from true -> false cleanly rebuilds from `out/main/json.zip`.
      */
-    fun checkAndUpdateStationDb(forceIncludeExtra: Boolean? = null) {
+    fun checkAndUpdateStationDb(forceIncludeExtra: Boolean? = null, forceRebuild: Boolean = false) {
         // Re-entry guard: concurrent ETL runs would share the staging file.
         if (_uiState.value.isUpdatingDb) return
         _uiState.update { it.copy(isUpdatingDb = true, dbStatusMessage = "更新確認中...") }
@@ -157,7 +169,7 @@ class SettingsViewModel @Inject constructor(
                     // the latest tags already match the installed metadata
                     // (extra tag included). A forced extra on/off toggle
                     // always rebuilds, since the dataset composition changes.
-                    val alreadyCurrent = forceIncludeExtra == null && currentMeta != null && when (latest) {
+                    val alreadyCurrent = !forceRebuild && forceIncludeExtra == null && currentMeta != null && when (latest) {
                         LatestCheckResult.NotModified -> true
                         is LatestCheckResult.Available ->
                             latest.mainVersionTag == currentMeta.versionTag &&
@@ -224,18 +236,23 @@ class SettingsViewModel @Inject constructor(
     }
 
     private suspend fun refreshMetadataAndCountsInternal() {
-            val (meta, archivedCount) = withContext(Dispatchers.IO) {
-                val (m, allIds) = stationDatabaseHolder.withReadLockSuspend { dao ->
-                    dao.getMetadata()?.toDomain() to dao.getAllStations().map { it.stationId }.toSet()
+            val (meta, archivedCount, attrAvailable) = withContext(Dispatchers.IO) {
+                val (m, stations) = stationDatabaseHolder.withReadLockSuspend { dao ->
+                    dao.getMetadata()?.toDomain() to dao.getAllStations()
                 }
+                val allIds = stations.map { it.stationId }.toSet()
                 val accessed = userDao.getAllActiveAccesses()
                 val archived = accessed.count { it.stationId !in allIds }
-                m to archived
+                // Attribute data counts as available once any station
+                // carries a non-null attribute (UNKNOWN included).
+                val attrAvailable = stations.any { it.toDomain().ekimemoAttr != null }
+                Triple(m, archived, attrAvailable)
             }
             _uiState.update {
                 it.copy(
                     metadata = meta,
                     archivedAccessedCount = archivedCount,
+                    ekimemoAttrAvailable = attrAvailable,
                     canDrawOverlays = Settings.canDrawOverlays(context),
                 )
             }

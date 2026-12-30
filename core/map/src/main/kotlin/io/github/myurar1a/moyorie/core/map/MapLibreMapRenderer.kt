@@ -33,8 +33,10 @@ import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.fillColor
 import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
@@ -214,6 +216,16 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                             }
                         }
                         map.addOnCameraIdleListener { reportCameraIdle(map) }
+                        var lastReportedBearing = map.cameraPosition.bearing
+                        map.addOnCameraMoveListener {
+                            val bearing = map.cameraPosition.bearing
+                            if (MapCameraLogic.bearingDifference(bearing, lastReportedBearing) >
+                                MapCameraLogic.BEARING_EPSILON_DEG
+                            ) {
+                                lastReportedBearing = bearing
+                                latestCallbacks.onBearingChanged(bearing)
+                            }
+                        }
                         map.addOnMapClickListener { latLng ->
                             val cluster = MapGeoJsonBuilder.resolveTappedCluster(
                                 tapLat = latLng.latitude,
@@ -300,13 +312,53 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 }
             }
 
+            // Railway lines: JR is the black/white map symbol (black outline,
+            // white band, black dashes on top); Shinkansen green and other
+            // lines keep their colour. Dash patterns cannot be data-driven,
+            // so JR gets its own filtered layers over the same source.
+            if (style.getLayer("lyr_moyorie_lines_jr_outline") == null) {
+                style.addLayer(
+                    LineLayer("lyr_moyorie_lines_jr_outline", SRC_LINES_MAIN)
+                        .withProperties(
+                            lineColor(Color.parseColor(MapGeoJsonBuilder.JR_OUTLINE_HEX)),
+                            lineWidth(5.6f),
+                            lineOpacity(0.9f),
+                        )
+                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
+                )
+            }
+            if (style.getLayer("lyr_moyorie_lines_jr_casing") == null) {
+                style.addLayer(
+                    LineLayer("lyr_moyorie_lines_jr_casing", SRC_LINES_MAIN)
+                        .withProperties(
+                            lineColor(Color.parseColor(MapGeoJsonBuilder.JR_CASING_HEX)),
+                            lineWidth(4.4f),
+                            lineOpacity(0.95f),
+                        )
+                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
+                )
+            }
             if (style.getLayer("lyr_moyorie_lines_main") == null) {
                 style.addLayer(
-                    LineLayer("lyr_moyorie_lines_main", SRC_LINES_MAIN).withProperties(
-                        lineColor(Expression.get("color")),
-                        lineWidth(3.0f),
-                        lineOpacity(0.9f),
-                    ),
+                    LineLayer("lyr_moyorie_lines_main", SRC_LINES_MAIN)
+                        .withProperties(
+                            lineColor(Expression.get("color")),
+                            lineWidth(3.0f),
+                            lineOpacity(0.9f),
+                        )
+                        .withFilter(Expression.neq(Expression.get("kind"), Expression.literal("JR"))),
+                )
+            }
+            if (style.getLayer("lyr_moyorie_lines_jr_dash") == null) {
+                style.addLayer(
+                    LineLayer("lyr_moyorie_lines_jr_dash", SRC_LINES_MAIN)
+                        .withProperties(
+                            lineColor(Expression.get("color")),
+                            lineWidth(4.4f),
+                            lineDasharray(arrayOf(1.6f, 1.6f)),
+                            lineOpacity(0.95f),
+                        )
+                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
                 )
             }
             if (style.getLayer("lyr_moyorie_lines_extra") == null) {
@@ -322,31 +374,17 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
             if (style.getLayer("lyr_moyorie_voronoi_fill") == null) {
                 style.addLayer(
                     FillLayer("lyr_moyorie_voronoi_fill", SRC_VORONOI).withProperties(
-                        fillColor(
-                            Expression.match(
-                                Expression.get("role"),
-                                Expression.color(Color.TRANSPARENT),
-                                Expression.stop("selected", Expression.color(Color.parseColor("#00ACC1"))),
-                                Expression.stop("nearest", Expression.color(Color.parseColor("#FF8F00"))),
-                            ),
-                        ),
-                        fillOpacity(
-                            Expression.match(
-                                Expression.get("role"),
-                                Expression.literal(0.0f),
-                                Expression.stop("selected", Expression.literal(0.22f)),
-                                Expression.stop("nearest", Expression.literal(0.16f)),
-                            ),
-                        ),
+                        fillColor(Expression.get("fillColor")),
+                        fillOpacity(Expression.get("fillOpacity")),
                     ),
                 )
             }
             if (style.getLayer("lyr_moyorie_voronoi_line") == null) {
                 style.addLayer(
                     LineLayer("lyr_moyorie_voronoi_line", SRC_VORONOI).withProperties(
-                        lineColor(Color.parseColor("#607D8B")),
-                        lineWidth(1.2f),
-                        lineOpacity(0.6f),
+                        lineColor(Expression.get("boundaryColor")),
+                        lineWidth(Expression.get("boundaryWidth")),
+                        lineOpacity(Expression.get("boundaryOpacity")),
                     ),
                 )
             }
@@ -369,13 +407,28 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     ),
                 )
             }
+            if (style.getLayer("lyr_moyorie_pin_rings") == null) {
+                // Designated-station ring (attribute mode); ringAlpha hides
+                // pins without a ring, so no layer filter is needed.
+                style.addLayer(
+                    CircleLayer("lyr_moyorie_pin_rings", SRC_PINS).withProperties(
+                        circleColor(Color.TRANSPARENT),
+                        circleOpacity(0.0f),
+                        circleRadius(Expression.get("ringRadius")),
+                        circleStrokeColor(Expression.get("ringColor")),
+                        circleStrokeWidth(2.4f),
+                        circleStrokeOpacity(Expression.get("ringAlpha")),
+                    ),
+                )
+            }
             if (style.getLayer("lyr_moyorie_pins") == null) {
                 style.addLayer(
                     CircleLayer("lyr_moyorie_pins", SRC_PINS).withProperties(
                         circleColor(Expression.get("color")),
+                        circleOpacity(Expression.get("alpha")),
                         circleRadius(Expression.get("radius")),
                         circleStrokeColor(Expression.get("stroke")),
-                        circleStrokeWidth(1.6f),
+                        circleStrokeWidth(Expression.get("strokeWidth")),
                     ),
                 )
             }
@@ -405,15 +458,13 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
         /**
          * Applies overlay data, rebuilding only the GeoJSON groups whose
          * inputs changed since [previous] (null = apply everything, e.g.
-         * right after a style load). Rebuilding every source on every
-         * recomposition was the main redraw cost while tracking.
+         * right after a style load). The diff rules live in [MapPayloadDiff]
+         * and are shared with the Google renderer; rebuilding every source
+         * on every recomposition was the main redraw cost while tracking.
          */
         fun applyOverlayData(style: Style, payload: MapOverlayPayload, previous: MapOverlayPayload? = null) {
-            if (previous == null ||
-                previous.lineSegments != payload.lineSegments ||
-                previous.showLinePolylines != payload.showLinePolylines ||
-                previous.isDarkTheme != payload.isDarkTheme
-            ) {
+            val diff = MapPayloadDiff.diff(previous, payload)
+            if (diff.lines) {
                 style.getSourceAs<GeoJsonSource>(SRC_LINES_MAIN)?.setGeoJson(
                     if (payload.showLinePolylines) {
                         MapGeoJsonBuilder.buildLinesGeoJson(payload.lineSegments, payload.isDarkTheme, extraOnly = false)
@@ -429,35 +480,33 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     },
                 )
             }
-            if (previous == null ||
-                previous.voronoiCells != payload.voronoiCells ||
-                previous.nearestStationId != payload.nearestStationId ||
-                previous.selectedStationId != payload.selectedStationId ||
-                previous.showVoronoi != payload.showVoronoi
-            ) {
+            if (diff.voronoi) {
+                // Cells exist when boundaries OR the accessed fill is on;
+                // showVoronoi only gates the normal borders.
+                val cellsVisible = payload.showVoronoi || payload.voronoiAccessedFillEnabled
                 style.getSourceAs<GeoJsonSource>(SRC_VORONOI)?.setGeoJson(
-                    if (payload.showVoronoi) {
+                    if (cellsVisible) {
                         MapGeoJsonBuilder.buildVoronoiGeoJson(
                             cells = payload.voronoiCells,
                             nearestStationId = payload.nearestStationId,
                             selectedStationId = payload.selectedStationId,
+                            accessedStationIds = payload.accessedStationIds,
+                            accessedFillEnabled = payload.voronoiAccessedFillEnabled,
+                            accessedFillColorHex = payload.voronoiAccessedFillColorHex,
+                            accessedFillOpacity = payload.voronoiAccessedFillOpacity,
+                            showBoundary = payload.showVoronoi,
                         )
                     } else {
                         MapGeoJsonBuilder.EMPTY_COLLECTION
                     },
                 )
             }
-            if (previous == null || previous.trackPoints != payload.trackPoints) {
+            if (diff.track) {
                 style.getSourceAs<GeoJsonSource>(SRC_TRACK)?.setGeoJson(
                     MapGeoJsonBuilder.buildTrackGeoJson(payload.trackPoints),
                 )
             }
-            if (previous == null ||
-                previous.userLocation != payload.userLocation ||
-                previous.showDistanceCircles != payload.showDistanceCircles ||
-                previous.distanceCircleIntervalMeters != payload.distanceCircleIntervalMeters ||
-                previous.distanceCircleCount != payload.distanceCircleCount
-            ) {
+            if (diff.radar) {
                 style.getSourceAs<GeoJsonSource>(SRC_RADAR)?.setGeoJson(
                     if (payload.showDistanceCircles) {
                         MapGeoJsonBuilder.buildDistanceCirclesGeoJson(
@@ -470,15 +519,17 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     },
                 )
             }
-            if (previous == null ||
-                previous.pins != payload.pins ||
-                previous.isDarkTheme != payload.isDarkTheme
-            ) {
+            if (diff.pins) {
                 style.getSourceAs<GeoJsonSource>(SRC_PINS)?.setGeoJson(
-                    MapGeoJsonBuilder.buildPinsGeoJson(payload.pins, payload.isDarkTheme),
+                    MapGeoJsonBuilder.buildPinsGeoJson(
+                        pins = payload.pins,
+                        isDarkTheme = payload.isDarkTheme,
+                        mode = payload.pinColorMode,
+                        outlineEnabled = payload.stationPinAttrAccessOutlineEnabled,
+                    ),
                 )
             }
-            if (previous == null || previous.userLocation != payload.userLocation) {
+            if (diff.userLocation) {
                 style.getSourceAs<GeoJsonSource>(SRC_USER_ACCURACY)?.setGeoJson(
                     MapGeoJsonBuilder.buildUserLocationAccuracyGeoJson(payload.userLocation),
                 )
