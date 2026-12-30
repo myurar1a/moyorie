@@ -130,9 +130,42 @@ class MapRedesignTest {
             MapGeoJsonBuilder.SHINKANSEN_LINE_HEX,
             MapGeoJsonBuilder.resolveLineColor(shinkansen, false),
         )
+        assertEquals(
+            MapGeoJsonBuilder.SHINKANSEN_LINE_DARK_HEX,
+            MapGeoJsonBuilder.resolveLineColor(shinkansen, true),
+        )
         assertEquals("#123456", MapGeoJsonBuilder.resolveLineColor(other, false))
         // Extra (closed) lines stay grey even when JR.
         assertEquals("#90A4AE", MapGeoJsonBuilder.resolveLineColor(extraJr, false))
+    }
+
+    @Test
+    fun railSymbolWidthsStayCloseToOtherLines() {
+        // JR/Shinkansen share one symbol; its total width (outline) is
+        // ~1.2-1.35x an ordinary line on MapLibre and ~1.36x on Google,
+        // with the white band/dashes narrower inside it.
+        val mapLibreRatio = MapGeoJsonBuilder.MAPLIBRE_RAIL_OUTLINE_WIDTH /
+            MapGeoJsonBuilder.MAPLIBRE_OTHER_LINE_WIDTH
+        assertTrue(mapLibreRatio in 1.2f..1.35f)
+        assertTrue(
+            MapGeoJsonBuilder.MAPLIBRE_RAIL_BAND_WIDTH <
+                MapGeoJsonBuilder.MAPLIBRE_RAIL_OUTLINE_WIDTH,
+        )
+        val googleRatio = MapGeoJsonBuilder.GOOGLE_RAIL_OUTLINE_WIDTH_PX /
+            MapGeoJsonBuilder.GOOGLE_OTHER_LINE_WIDTH_PX
+        assertTrue(googleRatio in 1.2f..1.4f)
+        assertTrue(
+            MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX <
+                MapGeoJsonBuilder.GOOGLE_RAIL_OUTLINE_WIDTH_PX,
+        )
+    }
+
+    @Test
+    fun darkFallbackStyleIsFiord() {
+        assertEquals(
+            "https://tiles.openfreemap.org/styles/fiord",
+            MapOverlayPayload.DEFAULT_OPENFREEMAP_DARK,
+        )
     }
 
     @Test
@@ -155,9 +188,36 @@ class MapRedesignTest {
             outlineEnabled = true,
         )
         assertTrue(json.contains("\"color\":\"#43A047\"")) // eco fill
-        assertTrue(json.contains("\"alpha\":0.4")) // unaccessed
+        // Attribute fill is always opaque; unaccessed has no centre dot.
+        assertTrue(json.contains("\"alpha\":1.0"))
+        assertTrue(json.contains("\"centerDotAlpha\":0.0"))
         assertTrue(json.contains("\"ringAlpha\":1.0")) // designated ring
         assertTrue(json.contains("\"ringColor\":\"#D32F2F\""))
+
+        // Accessed + designated: white centre dot inside the pin, red
+        // ring outside it, fill still opaque attribute colour.
+        val accessedDesignatedEco = designatedEco.copy(isAccessed = true)
+        val accessedJson = MapGeoJsonBuilder.buildPinsGeoJson(
+            pins = listOf(accessedDesignatedEco),
+            isDarkTheme = false,
+            mode = StationPinColorMode.EKIMEMO_ATTR,
+            outlineEnabled = true,
+        )
+        assertTrue(accessedJson.contains("\"color\":\"#43A047\""))
+        assertTrue(accessedJson.contains("\"alpha\":1.0"))
+        assertTrue(accessedJson.contains("\"centerDotColor\":\"#FFFFFF\""))
+        assertTrue(accessedJson.contains("\"centerDotAlpha\":1.0"))
+        assertTrue(accessedJson.contains("\"ringAlpha\":1.0"))
+
+        // Access-encoding toggle off: no centre dot even when accessed.
+        val outlineOffJson = MapGeoJsonBuilder.buildPinsGeoJson(
+            pins = listOf(accessedDesignatedEco),
+            isDarkTheme = false,
+            mode = StationPinColorMode.EKIMEMO_ATTR,
+            outlineEnabled = false,
+        )
+        assertTrue(outlineOffJson.contains("\"centerDotAlpha\":0.0"))
+        assertTrue(outlineOffJson.contains("\"alpha\":1.0"))
 
         val accessJson = MapGeoJsonBuilder.buildPinsGeoJson(
             pins = listOf(designatedEco),
@@ -167,6 +227,7 @@ class MapRedesignTest {
         )
         assertTrue(accessJson.contains("\"color\":\"#D32F2F\"")) // designated red fill
         assertTrue(accessJson.contains("\"ringAlpha\":0.0"))
+        assertTrue(accessJson.contains("\"centerDotAlpha\":0.0"))
     }
 
     @Test

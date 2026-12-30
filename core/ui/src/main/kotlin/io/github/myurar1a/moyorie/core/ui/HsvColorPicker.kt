@@ -61,6 +61,8 @@ fun HsvColorPicker(
     opacity: Float? = null,
     onOpacityChange: ((Float) -> Unit)? = null,
     onColorChangeFinished: () -> Unit = {},
+    /** False when opacity is edited by a stepped slider outside the picker. */
+    showOpacitySlider: Boolean = true,
 ) {
     // Keep HSV as local state so hue survives saturation/value hitting 0
     // (where ARGB no longer encodes it). Resync only when the external
@@ -250,7 +252,7 @@ fun HsvColorPicker(
             }
         }
 
-        if (opacity != null && onOpacityChange != null) {
+        if (showOpacitySlider && opacity != null && onOpacityChange != null) {
             Text("不透明度: ${(opacity * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium)
             Slider(
                 value = dragOpacity ?: opacity.coerceIn(0.05f, 0.5f),

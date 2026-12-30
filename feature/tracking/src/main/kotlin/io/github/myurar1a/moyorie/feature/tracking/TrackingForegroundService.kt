@@ -630,6 +630,7 @@ class TrackingForegroundService : Service() {
                 vibrationController.vibrateForNotification(
                     pattern = settings.vibrationPattern,
                     isSuppressedByForegroundApp = suppressed,
+                    repeatCount = settings.vibrationRepeatCount,
                 )
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
@@ -638,6 +639,7 @@ class TrackingForegroundService : Service() {
                         isAccessed = isAccessed,
                         isTargetAlert = false,
                         durationSec = settings.bannerDurationSec,
+                        backgroundColorHex = settings.bannerBackgroundColorHex,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakNearestStation(
@@ -699,6 +701,7 @@ class TrackingForegroundService : Service() {
                         isAccessed = commit.isAccessed,
                         isTargetAlert = true,
                         durationSec = settings.bannerDurationSec,
+                        backgroundColorHex = settings.bannerBackgroundColorHex,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakTargetAlert(
@@ -841,6 +844,7 @@ class TrackingForegroundService : Service() {
             vibrationController.vibrateForNotification(
                 pattern = settings.vibrationPattern,
                 isSuppressedByForegroundApp = suppressed,
+                repeatCount = settings.vibrationRepeatCount,
             )
             if (settings.reNotifyWithBannerAndTts) {
                 if (settings.bannerOverlayEnabled) {
@@ -850,6 +854,7 @@ class TrackingForegroundService : Service() {
                         isAccessed = isAccessed,
                         isTargetAlert = false,
                         durationSec = settings.bannerDurationSec,
+                        backgroundColorHex = settings.bannerBackgroundColorHex,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakNearestStation(

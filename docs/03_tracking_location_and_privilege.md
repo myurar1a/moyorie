@@ -3,7 +3,7 @@
 ## 1. `LocationSource` 抽象化（`play` / `foss` 差し替え）
 - **インターフェース（`:core:location`）**：`observeLocations(config: LocationStreamConfig): Flow<LocationFix>`, `getLastKnownLocation()`, `inspectAvailability()`。
 - **更新間隔・ジッター仕様**：
-  - `minIntervalMs` デフォルト `3000L` ms、最小距離 `minDistanceMeters` デフォルト `10f` m（`0f` から設定可）。
+  - `minIntervalMs` デフォルト `3000L` ms（UI刻み1/2/3/4/5/10/15/30/60秒＋カスタム）、最小距離 `minDistanceMeters` デフォルト `0f` m（UI刻み0/5/10/15/20/30/40/50/75/100m＋カスタム）。最小移動距離と最大測位誤差（刻み50/100/200/500/1000m、既定100m）は設定UIの「測位のしきい値」グループに独立スライダー2本で置き、ワープ記録ON時は最大測位誤差をグレーアウトする。
   - UIからは **1秒未満（0.2秒 / 0.5秒等）も設定可** とし、**`< 1000L` 指定時のみUI上に「※多くのスマートフォンは内蔵GPSの仕様上、1秒（1Hz）が実測の上限となります（外付け高レートGNSS等向け）」と注記表示**する。
   - OS要求の `minUpdateIntervalMillis` は `(minIntervalMs / 2).coerceAtLeast(100L)`。
 - **`AospLocationSource`（`foss` 標準）**：API 31+ 標準 `LocationManager.FUSED_PROVIDER` を優先。未サポート端末では `GPS_PROVIDER` + `NETWORK_PROVIDER` を調停統合。
@@ -32,12 +32,12 @@
   - `ttsEnabled == false` または `isAudioHardeningRestricted == true` または他アプリ抑止中 → 読み上げない。
   - 指定駅接近アラート発火時：`ttsAlwaysReadTargetAlert == true` または `ttsTargetFilter == TARGET_ONLY` なら読み上げる。
   - 最寄り駅更新時（クールダウン外）：`ALL` → 読む / `UNACCESSED_ONLY` → 未アクセス時のみ読む / `TARGET_ONLY` → 読まない。
-- **再通知タイマー（繰り返し）**：同一駅が最寄りの間、間隔ごとに再通知を繰り返す（1回限りではない）。モードは `reNotifyMode`（既定 `FIXED`）で、`FIXED` は `reNotifyFixedMinutes`（既定5分）固定、`RANDOM` は `reNotifyRandomMinMinutes`〜`reNotifyRandomMaxMinutes`（既定3〜8分）から**毎回の武装ごとに抽選**し直す。`OFF` で無効。間隔は1〜120分へクランプし、ランダム範囲は下限1分以上・上限は下限超かつ120分以下を検証する（復元された不正値は使用側でクランプ/フォールバック）。
+- **最寄駅の再通知タイマー（繰り返し）**：同一駅が最寄りの間、間隔ごとに再通知を繰り返す（1回限りではない）。モードは `reNotifyMode`（既定 `FIXED`）で、`FIXED` は `reNotifyFixedMinutes`（既定5分）固定、`RANDOM` は `reNotifyRandomMinMinutes`〜`reNotifyRandomMaxMinutes`（既定3〜8分）から**毎回の武装ごとに抽選**し直す。`OFF` で無効。間隔は1〜120分へクランプし、ランダム範囲は下限1分以上・上限は下限超かつ120分以下を検証する（復元された不正値は使用側でクランプ/フォールバック）。
   - 実装はFGS内コルーチン `delay` の単一pendingで、世代ゲート（`TrackingSessionGate`）と統合する。正確アラーム権限は使わない。永続化しないため、Stop／プロセスkillで破棄される。
   - 武装・破棄規則：駅変更で再武装（変更通知がクールダウン抑止された場合も武装する）。同一駅のfix継続ではリセットしない。Pauseで破棄し、Resume後の最初のfixで現在最寄駅に対して再武装する。設定変更は次回武装から適用するが、モードの `OFF` 化だけは即時破棄する。
   - 発火時は Running・世代一致・最寄り駅一致を再確認する。通知は既存チャネル・通知ID 1002を上書きし、タイトル「{駅名}（再通知）」、本文「{路線} / {最終fix距離}・最寄駅になってから約n分」。発火時にクールダウンへ記録し、直後のfix通知との二重発火を防ぐ。バナー/TTS連動は `reNotifyWithBannerAndTts`（既定OFF）に従い、TTSは既存フィルタを通す。他アプリ抑止中は既存方針どおり無音（`setSilent(true)`）で通知自体は出す。
-  - 既存の「同一駅通知クールダウン」（`reNotifyCooldownMinutes`、fix受信時に判定して抑止する別物）とは独立に併存する。
-- **バイブレーション**：新規記録に限らず、最寄駅通知（変更通知・クールダウン再発火・再通知タイマー）を出すときに鳴らす。指定駅接近アラートでは鳴らさない。パターンは `vibrationPattern`（既定 `DOUBLE`。`NONE` / `SHORT` 80ms / `DOUBLE` 80-120-80ms / `LONG` 400ms / `TRIPLE` 60ms×3）。
+  - 既存のクールダウン（`reNotifyCooldownMinutes`、fix受信時に判定して抑止する別物）とは独立に併存する。設定UIではクールダウンを再通知詳細画面内に置くが、値は再通知間隔と連動させない。
+- **バイブレーション**：新規記録に限らず、最寄駅通知（変更通知・クールダウン再発火・再通知タイマー）を出すときに鳴らす。指定駅接近アラートでは鳴らさない。パターンは `vibrationPattern`（既定 `DOUBLE`。`NONE` / `SHORT` 80ms / `DOUBLE` 80-120-80ms / `LONG` 400ms / `TRIPLE` 60ms×3）。「n回繰り返す」回数設定（2〜5回、既定2回）で選択パターンを繰り返す。
   - 通知チャネルではなく直接 `Vibrator`（`VibratorManager`）で鳴らす。チャネルの音・バイブは作成後に変更できず、直接方式なら通知権限なし・バナーのみ運用でも鳴らせるため。権限は通常権限 `VIBRATE` を `feature/tracking` マニフェストへ宣言する（ランタイム要求なし、全フレーバー可）。
   - 他アプリ抑止中は通知音・TTSとともに抑止する。`VibrationAttributes.USAGE_NOTIFICATION` を使い、DND・サイレントを迂回しない。
   - 設定画面のテスト再生は `VibrationController.playTest(pattern)` を直接呼ぶ（TTSテストと違い、音声制限の都合でService経由にする必要がなく、停止中でも測位を開始しない）。

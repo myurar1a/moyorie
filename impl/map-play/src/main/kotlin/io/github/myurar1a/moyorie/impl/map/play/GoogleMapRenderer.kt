@@ -206,6 +206,9 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                     }
                     getMapAsync { gMap ->
                         googleMap = gMap
+                        // The app draws its own compass button; the SDK's
+                        // built-in compass would duplicate it.
+                        gMap.uiSettings.isCompassEnabled = false
                         // Initial position already reflects the latest camera
                         // state, so any pending command counts as applied.
                         lastAppliedCommandSequence = latestPayload.cameraCommand?.sequence
@@ -316,16 +319,18 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         pinObjects: MutableList<Circle>,
         userObjects: MutableList<Circle>,
     ) {
-        // 2. Railway polylines. JR is the black/white map symbol (black
-        // outline, white band, black dashes), Shinkansen green, other lines
-        // keep their colour, extra (closed) lines stay grey dashed.
+        // 2. Railway polylines. JR and Shinkansen share the same map symbol
+        // (dark outline, white band, coloured dashes) and differ only in
+        // dash colour (black / green); other lines keep their colour,
+        // extra (closed) lines stay grey dashed. The symbol's total width
+        // is only ~1.36x an ordinary line.
         val diff = MapPayloadDiff.diff(previous, payload)
         if (diff.lines) {
             lineObjects.forEach { it.remove() }
             lineObjects.clear()
             if (payload.showLinePolylines) {
                 val dashPattern = listOf(Dash(14f), Gap(10f))
-                val jrDashPattern = listOf(Dash(16f), Gap(16f))
+                val railDashPattern = listOf(Dash(16f), Gap(16f))
                 for (seg in payload.lineSegments) {
                     val pts = PolylineCodec.decode(seg.encodedCoords)
                         .filter { it.lat.isFinite() && it.lng.isFinite() && it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }
@@ -340,34 +345,36 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                                 PolylineOptions().addAll(latLngs).color(color).width(5f).pattern(dashPattern),
                             ),
                         )
-                        seg.lineKind == LineKind.JR -> {
+                        seg.lineKind == LineKind.JR || seg.lineKind == LineKind.SHINKANSEN -> {
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(Color.parseColor(MapGeoJsonBuilder.JR_OUTLINE_HEX)).width(11f),
+                                        .color(Color.parseColor(MapGeoJsonBuilder.RAIL_OUTLINE_HEX))
+                                        .width(MapGeoJsonBuilder.GOOGLE_RAIL_OUTLINE_WIDTH_PX),
                                 ),
                             )
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(Color.parseColor(MapGeoJsonBuilder.JR_CASING_HEX)).width(8.5f),
+                                        .color(Color.parseColor(MapGeoJsonBuilder.RAIL_CASING_HEX))
+                                        .width(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX),
                                 ),
                             )
+                            // Dash colour is the only JR/Shinkansen
+                            // difference: black vs green via resolveLineColor.
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(color).width(8.5f).pattern(jrDashPattern),
+                                        .color(color)
+                                        .width(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX)
+                                        .pattern(railDashPattern),
                                 ),
                             )
                         }
-                        seg.lineKind == LineKind.SHINKANSEN -> lineObjects.add(
-                            gMap.addPolyline(
-                                PolylineOptions().addAll(latLngs).color(color).width(9f),
-                            ),
-                        )
                         else -> lineObjects.add(
                             gMap.addPolyline(
-                                PolylineOptions().addAll(latLngs).color(color).width(7f),
+                                PolylineOptions().addAll(latLngs).color(color)
+                                    .width(MapGeoJsonBuilder.GOOGLE_OTHER_LINE_WIDTH_PX),
                             ),
                         )
                     }
@@ -471,7 +478,7 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         }
 
         // 6. Station pins, styled by the shared StationPinStyleResolver
-        // (attribute fill / accessed alpha+outline / designated ring).
+        // (opaque attribute fill / accessed centre dot / designated ring).
         if (diff.pins) {
             pinObjects.forEach { it.remove() }
             pinObjects.clear()
@@ -516,6 +523,21 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                             .strokeWidth(style.strokeWidthPx.coerceAtLeast(1f) * 1.6f),
                     ),
                 )
+                // Accessed-station centre dot (attribute mode), added after
+                // the pin so it draws on top; well inside the designated
+                // ring, so the two marks never collide.
+                style.centerDotArgb?.let { centerDotArgb ->
+                    pinObjects.add(
+                        gMap.addCircle(
+                            CircleOptions()
+                                .center(center)
+                                .radius(radiusMeters * style.centerDotRadiusScale)
+                                .fillColor(centerDotArgb.toInt())
+                                .strokeColor(Color.TRANSPARENT)
+                                .strokeWidth(0f),
+                        ),
+                    )
+                }
             }
         }
 

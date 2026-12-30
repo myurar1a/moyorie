@@ -3,6 +3,7 @@ package io.github.myurar1a.moyorie.core.ui
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import io.github.myurar1a.moyorie.core.model.BannerColorPolicy
 import kotlin.math.roundToInt
 
 /** HSV color: hue 0..360, saturation/value 0..1. */
@@ -25,6 +26,14 @@ object ColorMath {
     /** Formats ARGB as "#RRGGBB" (alpha dropped). */
     fun formatHexColor(argb: Long): String =
         "#%06X".format(argb and 0xFFFFFFL)
+
+    /**
+     * White or black text ARGB for [backgroundArgb], whichever contrasts
+     * more (WCAG). Delegates to core:model so the overlay banner and the
+     * settings preview always agree.
+     */
+    fun readableTextColorArgb(backgroundArgb: Long): Long =
+        BannerColorPolicy.textColorArgbForBackground(backgroundArgb)
 
     fun argbToHsv(argb: Long): HsvColor {
         val r = ((argb shr 16) and 0xFF) / 255f

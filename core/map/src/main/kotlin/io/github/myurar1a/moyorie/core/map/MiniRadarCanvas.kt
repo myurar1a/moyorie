@@ -130,6 +130,15 @@ fun MiniRadarCanvas(
                         radius = r,
                         center = pt,
                     )
+                    // Accessed-station centre dot (attribute mode), well
+                    // inside the pin and clear of the designated ring.
+                    style.centerDotArgb?.let { centerDotArgb ->
+                        drawCircle(
+                            color = Color(centerDotArgb.toInt()),
+                            radius = r * style.centerDotRadiusScale,
+                            center = pt,
+                        )
+                    }
                     drawCircle(
                         color = Color(style.strokeArgb.toInt()),
                         radius = r,

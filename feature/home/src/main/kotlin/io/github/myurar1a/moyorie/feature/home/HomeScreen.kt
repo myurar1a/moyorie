@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,9 +29,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +80,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -127,6 +134,12 @@ fun HomeScreen(
     onSearchQueryChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
     isFullscreen: Boolean = false,
+    /** Fullscreen entered manually: exit button sits in the bottom cluster. */
+    isManualFullscreen: Boolean = false,
+    /** Fullscreen only from multi-window auto entry: exit lives atop the menu. */
+    isAutoOnlyFullscreen: Boolean = false,
+    /** Split / freeform / bubble: top control cluster moves to top-start. */
+    inMultiWindow: Boolean = false,
     onEnterFullscreen: () -> Unit = {},
     onExitFullscreen: () -> Unit = {},
     onNavigateTab: (String) -> Unit = {},
@@ -183,6 +196,9 @@ fun HomeScreen(
         onDismissError = onDismissError,
         onDismissStyleError = onDismissStyleError,
         isFullscreen = isFullscreen,
+        isManualFullscreen = isManualFullscreen,
+        isAutoOnlyFullscreen = isAutoOnlyFullscreen,
+        inMultiWindow = inMultiWindow,
         onEnterFullscreen = onEnterFullscreen,
         onExitFullscreen = onExitFullscreen,
         onNavigateTab = onNavigateTab,
@@ -197,7 +213,7 @@ fun HomeScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreenContent(
     uiState: HomeUiState,
@@ -224,6 +240,9 @@ fun HomeScreenContent(
     onDismissError: () -> Unit = {},
     onDismissStyleError: () -> Unit = {},
     isFullscreen: Boolean = false,
+    isManualFullscreen: Boolean = false,
+    isAutoOnlyFullscreen: Boolean = false,
+    inMultiWindow: Boolean = false,
     onEnterFullscreen: () -> Unit = {},
     onExitFullscreen: () -> Unit = {},
     onNavigateTab: (String) -> Unit = {},
@@ -312,6 +331,67 @@ fun HomeScreenContent(
                 return (expandedHeightPx - offset).coerceAtLeast(0f)
             }
 
+            // Control-cluster placement (UX round 2): multi-window always
+            // moves the top cluster to top-start; otherwise a geometry
+            // prediction on the *current* drawer height decides, hiding
+            // the bottom cluster only when moving the top one is not
+            // enough (and always at drawer-expanded). derivedStateOf
+            // keeps drag frames from recomposing unless the discrete
+            // decision actually flips.
+            val controlsTopPaddingDp = when {
+                isFullscreen -> FULLSCREEN_BAR_HEIGHT_DP + 16
+                isWideLandscape -> 12
+                else -> 84
+            }
+            val topClusterButtonCount = (if (isFullscreen) 1 else 0) + 1 +
+                (if (MapCameraLogic.bearingDifference(uiState.camera.bearing, 0.0) > 1.0) 1 else 0) +
+                (if (uiState.showingTrackPoints) 1 else 0)
+            val bottomClusterButtonCount =
+                (if (uiState.settings.zoomButtonsVisible) 2 else 0) + 1 +
+                    (if (!isFullscreen || isManualFullscreen) 1 else 0)
+            val mapAreaWidthDp = if (isWideLandscape && !isFullscreen) {
+                (maxWidth - 340.dp).value
+            } else {
+                maxWidth.value
+            }
+            val controlLayout by remember(
+                inMultiWindow,
+                controlsTopPaddingDp,
+                topClusterButtonCount,
+                bottomClusterButtonCount,
+                mapAreaWidthDp,
+                outerMaxHeight,
+                showDrawer,
+                expandedHeightPx,
+            ) {
+                derivedStateOf {
+                    MapControlLayoutLogic.decide(
+                        containerWidthDp = mapAreaWidthDp,
+                        containerHeightDp = outerMaxHeight.value,
+                        inMultiWindow = inMultiWindow,
+                        topClusterTopDp = controlsTopPaddingDp.toFloat(),
+                        topClusterHeightDp =
+                            MapControlLayoutLogic.clusterHeightDp(topClusterButtonCount),
+                        bottomClusterHeightDp =
+                            MapControlLayoutLogic.clusterHeightDp(bottomClusterButtonCount),
+                        // 12dp bottom padding + 8dp gap above the drawer.
+                        bottomClusterBottomMarginDp = 20f,
+                        drawerVisibleHeightDp = with(density) {
+                            visibleDrawerHeightPx().toDp().value
+                        },
+                        drawerExpandedHeightDp = if (showDrawer) {
+                            with(density) { expandedHeightPx.toDp().value }
+                        } else {
+                            0f
+                        },
+                        // Status card / fullscreen bar bottom edge: the
+                        // cluster top padding already clears it by ~8dp.
+                        topObstructionBottomDp =
+                            (controlsTopPaddingDp - 8).coerceAtLeast(0).toFloat(),
+                    )
+                }
+            }
+
             if (isWideLandscape) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (!isFullscreen) {
@@ -370,9 +450,25 @@ fun HomeScreenContent(
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         mapContent(Modifier.fillMaxSize())
+                        if (isFullscreen) {
+                            FullscreenStatusBar(
+                                uiState = uiState,
+                                onStart = onStart,
+                                onPause = onPause,
+                                onResume = onResume,
+                                onStop = onStop,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
                         MapControls(
                             uiState = uiState,
                             isFullscreen = isFullscreen,
+                            isManualFullscreen = isManualFullscreen,
+                            layout = controlLayout,
                             onResetNorth = onResetNorth,
                             onOpenLayers = { showLayersSheet = true },
                             onOpenMenu = { showFullscreenMenu = true },
@@ -380,8 +476,9 @@ fun HomeScreenContent(
                             onClearTrack = onClearTrack,
                             onZoomBy = onZoomBy,
                             onEnterFullscreen = onEnterFullscreen,
+                            onExitFullscreen = onExitFullscreen,
                             bottomOffsetPx = { 0f },
-                            topPaddingDp = 12,
+                            topPaddingDp = controlsTopPaddingDp,
                         )
                     }
                 }
@@ -398,7 +495,18 @@ fun HomeScreenContent(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (!isFullscreen) {
+                        if (isFullscreen) {
+                            // Thin nearest-station / control bar stays in
+                            // fullscreen (auto and manual alike).
+                            FullscreenStatusBar(
+                                uiState = uiState,
+                                onStart = onStart,
+                                onPause = onPause,
+                                onResume = onResume,
+                                onStop = onStop,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
                             CompactStatusBar(
                                 uiState = uiState,
                                 onStart = onStart,
@@ -424,6 +532,8 @@ fun HomeScreenContent(
                     MapControls(
                         uiState = uiState,
                         isFullscreen = isFullscreen,
+                        isManualFullscreen = isManualFullscreen,
+                        layout = controlLayout,
                         onResetNorth = onResetNorth,
                         onOpenLayers = { showLayersSheet = true },
                         onOpenMenu = { showFullscreenMenu = true },
@@ -431,8 +541,9 @@ fun HomeScreenContent(
                         onClearTrack = onClearTrack,
                         onZoomBy = onZoomBy,
                         onEnterFullscreen = onEnterFullscreen,
+                        onExitFullscreen = onExitFullscreen,
                         bottomOffsetPx = { visibleDrawerHeightPx() },
-                        topPaddingDp = if (isFullscreen) 8 else 84,
+                        topPaddingDp = controlsTopPaddingDp,
                     )
 
                     // Station callout above the drawer in selection mode.
@@ -625,59 +736,95 @@ fun HomeScreenContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("メニュー", style = MaterialTheme.typography.titleMedium)
-                MenuRow("探索") { showFullscreenMenu = false }
-                MenuRow("記録") {
-                    showFullscreenMenu = false
-                    onNavigateTab("records")
+                // Auto fullscreen (multi-window) has no bottom-cluster exit
+                // button, so exiting is the very first menu item. Manual
+                // fullscreen keeps it in the last group instead; its exit
+                // button sits in the bottom cluster as usual.
+                if (isAutoOnlyFullscreen) {
+                    MenuChipGroup(
+                        title = "解除",
+                        chips = listOf<Pair<String, () -> Unit>>(
+                            "フルスクリーンを解除" to {
+                                showFullscreenMenu = false
+                                onExitFullscreen()
+                            },
+                        ),
+                    )
+                    HorizontalDivider()
                 }
-                MenuRow("設定") {
-                    showFullscreenMenu = false
-                    onNavigateTab("settings")
-                }
-                HorizontalDivider()
-                MenuRow("駅検索") {
-                    showFullscreenMenu = false
-                    showSearchSheet = true
-                }
-                MenuRow("地図レイヤー") {
-                    showFullscreenMenu = false
-                    showLayersSheet = true
-                }
-                HorizontalDivider()
-                when (uiState.tracking.trackingState) {
-                    TrackingState.Stopped -> MenuRow("測位を開始") {
-                        showFullscreenMenu = false
-                        onStart()
-                    }
-                    TrackingState.Running -> {
-                        MenuRow("一時停止") {
+                MenuChipGroup(
+                    title = "タブ",
+                    chips = listOf<Pair<String, () -> Unit>>(
+                        "探索" to { showFullscreenMenu = false },
+                        "記録" to {
                             showFullscreenMenu = false
-                            onPause()
-                        }
-                        MenuRow("測位を終了") {
+                            onNavigateTab("records")
+                        },
+                        "設定" to {
                             showFullscreenMenu = false
-                            onStop()
-                        }
-                    }
-                    TrackingState.Paused -> {
-                        MenuRow("測位を再開") {
+                            onNavigateTab("settings")
+                        },
+                    ),
+                )
+                MenuChipGroup(
+                    title = "機能",
+                    chips = listOf<Pair<String, () -> Unit>>(
+                        "駅検索" to {
                             showFullscreenMenu = false
-                            onResume()
-                        }
-                        MenuRow("測位を終了") {
+                            showSearchSheet = true
+                        },
+                        "地図レイヤー" to {
                             showFullscreenMenu = false
-                            onStop()
-                        }
-                    }
-                }
-                HorizontalDivider()
-                MenuRow("フルスクリーンを解除") {
-                    showFullscreenMenu = false
-                    onExitFullscreen()
+                            showLayersSheet = true
+                        },
+                    ),
+                )
+                MenuChipGroup(
+                    title = "測位",
+                    chips = when (uiState.tracking.trackingState) {
+                        TrackingState.Stopped -> listOf<Pair<String, () -> Unit>>(
+                            "測位を開始" to {
+                                showFullscreenMenu = false
+                                onStart()
+                            },
+                        )
+                        TrackingState.Running -> listOf<Pair<String, () -> Unit>>(
+                            "一時停止" to {
+                                showFullscreenMenu = false
+                                onPause()
+                            },
+                            "測位を終了" to {
+                                showFullscreenMenu = false
+                                onStop()
+                            },
+                        )
+                        TrackingState.Paused -> listOf<Pair<String, () -> Unit>>(
+                            "測位を再開" to {
+                                showFullscreenMenu = false
+                                onResume()
+                            },
+                            "測位を終了" to {
+                                showFullscreenMenu = false
+                                onStop()
+                            },
+                        )
+                    },
+                )
+                if (!isAutoOnlyFullscreen) {
+                    MenuChipGroup(
+                        title = "解除",
+                        chips = listOf<Pair<String, () -> Unit>>(
+                            "フルスクリーンを解除" to {
+                                showFullscreenMenu = false
+                                onExitFullscreen()
+                            },
+                        ),
+                    )
                 }
                 Box(modifier = Modifier.height(16.dp))
             }
@@ -689,6 +836,7 @@ fun HomeScreenContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -894,6 +1042,23 @@ private fun MenuRow(label: String, onClick: () -> Unit) {
     )
 }
 
+/** One menu group: a small heading plus its actions as wrapping chips. */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun MenuChipGroup(title: String, chips: List<Pair<String, () -> Unit>>) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            chips.forEach { (label, onClick) ->
+                AssistChip(onClick = onClick, label = { Text(label) })
+            }
+        }
+    }
+}
+
 @Composable
 private fun SmallPill(text: String) {
     Surface(
@@ -956,6 +1121,123 @@ private fun OneShotChip(uiState: HomeUiState, onDismiss: () -> Unit) {
                             painter = painterResource(R.drawable.ic_home_close),
                             contentDescription = "現在地表示を閉じる",
                             modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Height of the thin fullscreen status bar; control top padding follows it. */
+private const val FULLSCREEN_BAR_HEIGHT_DP = 42
+
+/**
+ * Thin one-row bar kept at the top in fullscreen (auto and manual):
+ * state dot + nearest station / distance / line on a single line, plus
+ * small pause/resume and stop buttons. Search is omitted here; it stays
+ * reachable from the menu sheet.
+ */
+@Composable
+private fun FullscreenStatusBar(
+    uiState: HomeUiState,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(FULLSCREEN_BAR_HEIGHT_DP.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val nearest = uiState.tracking.nearestStation
+            val state = uiState.tracking.trackingState
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (state) {
+                            TrackingState.Running -> Color(0xFF2E7D32)
+                            TrackingState.Paused -> Color(0xFFEF6C00)
+                            TrackingState.Stopped -> MaterialTheme.colorScheme.outline
+                        },
+                    )
+                    .semantics {
+                        contentDescription = when (state) {
+                            TrackingState.Running -> "測位中"
+                            TrackingState.Paused -> "一時停止中"
+                            TrackingState.Stopped -> "停止中"
+                        }
+                    },
+            )
+            Text(
+                text = when {
+                    nearest != null ->
+                        "${nearest.station.name} / " +
+                            "${TrackingNotifications.formatDistance(nearest.distanceMeters)}" +
+                            " ・ ${nearest.station.primaryLineName}"
+                    state == TrackingState.Stopped -> "停止中"
+                    state == TrackingState.Paused -> "一時停止中"
+                    else -> "測位中 ・ 最寄り駅を探索中"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 6.dp),
+            )
+            when (state) {
+                TrackingState.Stopped -> IconButton(
+                    onClick = onStart,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_home_play),
+                        contentDescription = "測位を開始",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                TrackingState.Running -> {
+                    IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_pause),
+                            contentDescription = "一時停止",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_stop),
+                            contentDescription = "測位を終了",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                TrackingState.Paused -> {
+                    IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_play),
+                            contentDescription = "測位を再開",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = onStop, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_stop),
+                            contentDescription = "測位を終了",
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -1084,15 +1366,20 @@ private fun CompactStatusBar(
 }
 
 /**
- * Google Maps-style control clusters. Top-right: (menu in fullscreen),
- * layers, compass when rotated. Bottom-right, top to bottom: zoom in,
- * zoom out, my location, fullscreen. [bottomOffsetPx] is read in the
- * layout phase so the cluster follows the drawer without recomposing.
+ * Google Maps-style control clusters. Top cluster: (menu in fullscreen),
+ * layers, compass when rotated, clear-track. Bottom-end, top to bottom:
+ * zoom in, zoom out, my location, fullscreen enter (or, in manual
+ * fullscreen, exit in the same spot; auto fullscreen has no exit button
+ * here). [layout] decides top-start vs top-end and bottom visibility
+ * from the collision prediction; [bottomOffsetPx] is read in the layout
+ * phase so the cluster follows the drawer without recomposing.
  */
 @Composable
 private fun MapControls(
     uiState: HomeUiState,
     isFullscreen: Boolean,
+    isManualFullscreen: Boolean,
+    layout: MapControlLayoutDecision,
     onResetNorth: () -> Unit,
     onOpenLayers: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -1100,6 +1387,7 @@ private fun MapControls(
     onClearTrack: () -> Unit,
     onZoomBy: (Double) -> Unit,
     onEnterFullscreen: () -> Unit,
+    onExitFullscreen: () -> Unit,
     bottomOffsetPx: () -> Float,
     topPaddingDp: Int,
 ) {
@@ -1111,9 +1399,15 @@ private fun MapControls(
             .padding(start = 12.dp, end = 12.dp, top = topPaddingDp.dp, bottom = 12.dp),
     ) {
         Column(
-            modifier = Modifier.align(Alignment.TopEnd),
+            modifier = Modifier.align(
+                if (layout.topClusterAtStart) Alignment.TopStart else Alignment.TopEnd,
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.End,
+            horizontalAlignment = if (layout.topClusterAtStart) {
+                Alignment.Start
+            } else {
+                Alignment.End
+            },
         ) {
             if (isFullscreen) {
                 MapControlButton(
@@ -1145,7 +1439,7 @@ private fun MapControls(
             }
         }
 
-        Column(
+        if (layout.showBottomCluster) Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .offset {
@@ -1186,11 +1480,19 @@ private fun MapControls(
                     )
                 }
             }
-            if (!isFullscreen) {
-                MapControlButton(
+            when {
+                !isFullscreen -> MapControlButton(
                     iconRes = R.drawable.ic_home_fullscreen,
                     contentDescription = "フルスクリーン表示",
                     onClick = onEnterFullscreen,
+                )
+                // Manual fullscreen exits from the usual bottom-end spot.
+                // Auto fullscreen deliberately has no button here; its
+                // exit is the first item of the menu sheet.
+                isManualFullscreen -> MapControlButton(
+                    iconRes = R.drawable.ic_home_fullscreen_exit,
+                    contentDescription = "フルスクリーンを解除",
+                    onClick = onExitFullscreen,
                 )
             }
         }

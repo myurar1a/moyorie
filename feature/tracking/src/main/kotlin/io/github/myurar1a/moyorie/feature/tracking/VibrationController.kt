@@ -36,16 +36,38 @@ object VibrationPolicy {
     ): Boolean =
         pattern != VibrationPattern.NONE && (isTestPlayback || !isSuppressedByForegroundApp)
 
+    /** Repeat-count bounds for [VibrationPattern.REPEAT]. */
+    const val MIN_REPEAT_COUNT = 2
+    const val MAX_REPEAT_COUNT = 5
+
+    fun clampRepeatCount(count: Int): Int = count.coerceIn(MIN_REPEAT_COUNT, MAX_REPEAT_COUNT)
+
     /**
      * Waveform timings (alternating off/on milliseconds, starting with the
      * initial off delay) for [pattern], or null for [VibrationPattern.NONE].
+     * [repeatCount] only applies to [VibrationPattern.REPEAT] (clamped to
+     * [MIN_REPEAT_COUNT]..[MAX_REPEAT_COUNT]): that many 80ms pulses with
+     * 120ms gaps, the same pulse/gap as [VibrationPattern.DOUBLE].
      */
-    fun waveformTimings(pattern: VibrationPattern): LongArray? = when (pattern) {
+    fun waveformTimings(
+        pattern: VibrationPattern,
+        repeatCount: Int = MIN_REPEAT_COUNT,
+    ): LongArray? = when (pattern) {
         VibrationPattern.NONE -> null
         VibrationPattern.SHORT -> longArrayOf(0L, 80L)
         VibrationPattern.DOUBLE -> longArrayOf(0L, 80L, 120L, 80L)
         VibrationPattern.LONG -> longArrayOf(0L, 400L)
         VibrationPattern.TRIPLE -> longArrayOf(0L, 60L, 100L, 60L, 100L, 60L)
+        VibrationPattern.REPEAT -> {
+            val count = clampRepeatCount(repeatCount)
+            LongArray(count * 2) { index ->
+                when {
+                    index == 0 -> 0L
+                    index % 2 == 1 -> 80L
+                    else -> 120L
+                }
+            }
+        }
     }
 }
 
@@ -76,13 +98,17 @@ class VibrationController @Inject constructor(
     fun vibrateForNotification(
         pattern: VibrationPattern,
         isSuppressedByForegroundApp: Boolean,
+        repeatCount: Int = VibrationPolicy.MIN_REPEAT_COUNT,
     ): Boolean {
         if (!VibrationPolicy.shouldVibrate(pattern, isSuppressedByForegroundApp)) return false
-        return play(pattern)
+        return play(pattern, repeatCount)
     }
 
     /** Settings-screen test playback of the selected [pattern]. */
-    fun playTest(pattern: VibrationPattern): Boolean {
+    fun playTest(
+        pattern: VibrationPattern,
+        repeatCount: Int = VibrationPolicy.MIN_REPEAT_COUNT,
+    ): Boolean {
         if (!VibrationPolicy.shouldVibrate(
                 pattern = pattern,
                 isSuppressedByForegroundApp = false,
@@ -91,11 +117,11 @@ class VibrationController @Inject constructor(
         ) {
             return false
         }
-        return play(pattern)
+        return play(pattern, repeatCount)
     }
 
-    private fun play(pattern: VibrationPattern): Boolean {
-        val timings = VibrationPolicy.waveformTimings(pattern) ?: return false
+    private fun play(pattern: VibrationPattern, repeatCount: Int): Boolean {
+        val timings = VibrationPolicy.waveformTimings(pattern, repeatCount) ?: return false
         return runCatching {
             val vibratorManager =
                 ContextCompat.getSystemService(context, VibratorManager::class.java)

@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -19,7 +22,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -80,6 +82,15 @@ private fun DrawScope.drawPin(style: StationPinStyle, center: Offset, baseRadius
         center = center,
         style = Stroke(width = style.strokeWidthPx),
     )
+    style.centerDotArgb?.let { dot ->
+        // Accessed marker in attribute mode: white dot at the center,
+        // attribute fill stays fully opaque around it.
+        drawCircle(
+            color = argbLongToColor(dot),
+            radius = radius * style.centerDotRadiusScale,
+            center = center,
+        )
+    }
 }
 
 /**
@@ -134,12 +145,13 @@ fun StationPinModePreview(
 
         when (mode) {
             StationPinColorMode.ACCESS_STATE -> {
-                pin(0.18f, 0.30f, null, accessed = false)
-                pin(0.45f, 0.25f, null, accessed = true)
-                pin(0.78f, 0.32f, null, accessed = false, designated = true)
-                pin(0.32f, 0.72f, null, accessed = false, nearest = true)
-                pin(0.68f, 0.75f, null, accessed = true, selected = true)
-                pin(0.90f, 0.78f, null, accessed = true, deleted = true)
+                // Aligned 3 columns x 2 rows grid.
+                pin(0.20f, 0.30f, null, accessed = false)
+                pin(0.50f, 0.30f, null, accessed = true)
+                pin(0.80f, 0.30f, null, accessed = false, designated = true)
+                pin(0.20f, 0.72f, null, accessed = false, nearest = true)
+                pin(0.50f, 0.72f, null, accessed = true, selected = true)
+                pin(0.80f, 0.72f, null, accessed = true, deleted = true)
             }
 
             StationPinColorMode.EKIMEMO_ATTR -> {
@@ -185,9 +197,18 @@ private fun legendEntries(mode: StationPinColorMode, outlineEnabled: Boolean): L
             LegendEntry("heat", style(EkimemoAttr.HEAT, accessed = true)),
             LegendEntry("cool", style(EkimemoAttr.COOL, accessed = true)),
             LegendEntry("属性なし", style(null, accessed = true)),
-            LegendEntry("アクセス済み（濃い・太縁）", style(EkimemoAttr.ECO, accessed = true)),
-            LegendEntry("未アクセス（薄い）", style(EkimemoAttr.ECO, accessed = false)),
-            LegendEntry("指定駅（赤リング）", style(EkimemoAttr.ECO, accessed = true, designated = true)),
+            LegendEntry(
+                "アクセス済み（中心に白丸）",
+                style(EkimemoAttr.ECO, accessed = true),
+            ),
+            LegendEntry(
+                "未アクセス（白丸なし）",
+                style(EkimemoAttr.ECO, accessed = false),
+            ),
+            LegendEntry(
+                "指定駅（赤リング）",
+                style(EkimemoAttr.ECO, accessed = true, designated = true),
+            ),
             LegendEntry("最寄り", style(null, nearest = true)),
             LegendEntry("選択中", style(null, selected = true)),
         )
@@ -214,7 +235,10 @@ fun StationPinColorModeSelector(
     onRefetchAttrData: (() -> Unit)? = null,
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             ModeCard(
                 title = "アクセス状態",
                 description = "青=未アクセス、緑=アクセス済み",
@@ -226,7 +250,7 @@ fun StationPinColorModeSelector(
             )
             ModeCard(
                 title = "駅メモ属性",
-                description = "eco/heat/cool の色＋アクセス状態の濃淡",
+                description = "eco/heat/cool の色＋アクセス済みは中心に白丸",
                 mode = StationPinColorMode.EKIMEMO_ATTR,
                 selected = currentMode == StationPinColorMode.EKIMEMO_ATTR,
                 outlineEnabled = outlineEnabled,
@@ -272,8 +296,8 @@ fun StationPinColorModeSelector(
         }
 
         SettingSwitchRow(
-            title = "アクセス状態の縁取り・濃淡",
-            description = "属性モードで、アクセス済みを濃く太い縁、未アクセスを薄く表示します。OFFでは属性色のみで表示します。",
+            title = "アクセス済みの中心に白丸を表示",
+            description = "属性モードで、アクセス済み駅の中心に白い丸を表示します。属性色は常時そのまま表示されます。OFFでは属性色のみで表示します。",
             checked = outlineEnabled,
             enabled = currentMode == StationPinColorMode.EKIMEMO_ATTR,
             onCheckedChange = onOutlineEnabledChange,
@@ -293,6 +317,7 @@ private fun ModeCard(
 ) {
     Card(
         modifier = modifier
+            .fillMaxHeight()
             .semantics {
                 role = Role.RadioButton
                 this.selected = selected
@@ -306,21 +331,26 @@ private fun ModeCard(
                 } else {
                     MaterialTheme.colorScheme.outlineVariant
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(20.dp),
             ),
+        shape = RoundedCornerShape(20.dp),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = selected, onClick = onClick)
                 Text(title, style = MaterialTheme.typography.titleSmall)
             }
+            // Reserve two lines so both cards keep the same height
+            // regardless of description length.
             Text(
                 description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                minLines = 2,
+                modifier = Modifier.heightIn(min = 36.dp),
             )
             StationPinModePreview(mode, outlineEnabled, dark = false)
             StationPinModePreview(mode, outlineEnabled, dark = true)
@@ -477,17 +507,22 @@ fun AccessedFillColorSelector(
             }
         }
 
-        Text("不透明度", style = MaterialTheme.typography.bodyMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            PresetCatalog.voronoiAccessedFillOpacity.forEach { preset ->
-                FilterChip(
-                    selected = kotlin.math.abs(preset - opacity) <= 0.001f,
-                    onClick = { onOpacityChange(preset) },
-                    enabled = enabled,
-                    label = { Text(SettingsValueFormat.formatPercent(preset)) },
-                )
-            }
-        }
+        PresetNumericField(
+            title = "不透明度",
+            description = "アクセス済みエリアの塗りの濃さです。",
+            value = opacity,
+            presets = PresetCatalog.voronoiAccessedFillOpacity,
+            format = { SettingsValueFormat.formatPercent(it) },
+            customRange = 0.05f..0.5f,
+            toFloat = { it },
+            fromFloat = { it },
+            parseInput = { it.trim().toFloatOrNull() },
+            inputText = { "%.2f".format(it).trimEnd('0').trimEnd('.') },
+            inputLabel = "カスタム値（0.05〜0.5）",
+            enabled = enabled,
+            snapStep = 0.01f,
+            onValueChange = onOpacityChange,
+        )
 
         HsvColorPicker(
             colorArgb = colorArgb,
@@ -496,6 +531,8 @@ fun AccessedFillColorSelector(
             opacity = opacity,
             onOpacityChange = onOpacityChange,
             onColorChangeFinished = { onColorChange(localHex) },
+            // Opacity is edited by the stepped slider above.
+            showOpacitySlider = false,
         )
 
         Text(

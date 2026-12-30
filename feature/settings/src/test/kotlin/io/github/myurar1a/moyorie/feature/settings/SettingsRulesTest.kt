@@ -57,6 +57,11 @@ class SettingsRulesTest {
         assertEquals(50.0, SettingsRules.clampNearbyRadiusKm(500.0), 0.0)
         assertEquals(2.0f, SettingsRules.clampTtsSpeechRate(9f))
         assertEquals(15, SettingsRules.clampBannerDurationSec(99))
+        // Max accuracy clamp widened to 1000m.
+        assertEquals(1_000f, SettingsRules.clampAutoFillMaxAccuracyMeters(5_000f))
+        assertEquals(2, SettingsRules.clampVibrationRepeatCount(1))
+        assertEquals(5, SettingsRules.clampVibrationRepeatCount(9))
+        assertEquals(3, SettingsRules.clampVibrationRepeatCount(3))
     }
 
     @Test

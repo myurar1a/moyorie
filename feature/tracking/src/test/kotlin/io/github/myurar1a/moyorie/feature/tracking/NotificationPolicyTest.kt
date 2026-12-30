@@ -2,6 +2,7 @@ package io.github.myurar1a.moyorie.feature.tracking
 
 import io.github.myurar1a.moyorie.core.location.LocationFix
 import io.github.myurar1a.moyorie.core.model.AppSettings
+import io.github.myurar1a.moyorie.core.model.BannerColorPolicy
 import io.github.myurar1a.moyorie.core.model.VibrationPattern
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -161,5 +162,63 @@ class NotificationPolicyTest {
                 unsynced,
             ),
         )
+    }
+
+    @Test
+    fun vibrationRepeatWaveformRepeatsShortPulse() {
+        assertArrayEquals(
+            longArrayOf(0L, 80L, 120L, 80L),
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 2),
+        )
+        assertArrayEquals(
+            longArrayOf(0L, 80L, 120L, 80L, 120L, 80L, 120L, 80L, 120L, 80L),
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 5),
+        )
+        // Count is clamped to 2..5.
+        assertArrayEquals(
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 2),
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 1),
+        )
+        assertArrayEquals(
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 5),
+            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 9),
+        )
+        // Existing patterns ignore the repeat count.
+        assertArrayEquals(
+            longArrayOf(0L, 80L, 120L, 80L),
+            VibrationPolicy.waveformTimings(VibrationPattern.DOUBLE, repeatCount = 5),
+        )
+    }
+
+    @Test
+    fun bannerTextColorFollowsBackgroundContrast() {
+        assertEquals(
+            BannerColorPolicy.TEXT_ON_LIGHT_ARGB,
+            BannerColorPolicy.textColorArgbForBackground(0xFFFFFFFFL),
+        )
+        assertEquals(
+            BannerColorPolicy.TEXT_ON_DARK_ARGB,
+            BannerColorPolicy.textColorArgbForBackground(0xFF000000L),
+        )
+        assertEquals(
+            BannerColorPolicy.TEXT_ON_DARK_ARGB,
+            BannerColorPolicy.textColorArgbForBackground(0xFF455A64L),
+        )
+        assertEquals(
+            BannerColorPolicy.TEXT_ON_LIGHT_ARGB,
+            BannerColorPolicy.textColorArgbForBackground(0xFFFDD835L),
+        )
+    }
+
+    @Test
+    fun bannerSuppressedOnExploreTabButShownOnOtherTabs() {
+        // Foreground + explore tab: suppressed even without fullscreen.
+        assertTrue(BannerSuppressionPolicy.shouldSuppressBanner(true, false, true))
+        // Foreground + records/settings tab: banner shows.
+        assertFalse(BannerSuppressionPolicy.shouldSuppressBanner(true, false, false))
+        // Background: banner shows regardless of tab/fullscreen.
+        assertFalse(BannerSuppressionPolicy.shouldSuppressBanner(false, true, true))
+        // Foreground + fullscreen: still suppressed (previous rule).
+        assertTrue(BannerSuppressionPolicy.shouldSuppressBanner(true, true, false))
     }
 }

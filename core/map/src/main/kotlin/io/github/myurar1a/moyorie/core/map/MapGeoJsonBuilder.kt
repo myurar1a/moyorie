@@ -18,12 +18,31 @@ import kotlin.math.sin
 object MapGeoJsonBuilder {
     const val EMPTY_COLLECTION = """{"type":"FeatureCollection","features":[]}"""
 
-    /** JR dash colour; the white band underneath comes from the casing layer. */
+    /**
+     * JR and Shinkansen share one railway map symbol — dark outline, white
+     * band, coloured dashes on top — and differ only in dash colour (JR
+     * black, Shinkansen green). The outline/band colours are therefore
+     * common to both; the dash colour travels in the GeoJSON `color`
+     * property / [resolveLineColor].
+     */
     const val JR_LINE_HEX = "#212121"
-    const val JR_CASING_HEX = "#FFFFFF"
-    const val JR_OUTLINE_HEX = "#424242"
+    const val RAIL_CASING_HEX = "#FFFFFF"
+    const val RAIL_OUTLINE_HEX = "#424242"
     const val SHINKANSEN_LINE_HEX = "#2E7D32"
     const val SHINKANSEN_LINE_DARK_HEX = "#66BB6A"
+
+    /**
+     * Line widths. The JR/Shinkansen symbol's total width (its outline) is
+     * only ~1.2–1.35x an ordinary line, so it reads as a railway symbol
+     * without dominating the map; the white band and the dashes share the
+     * narrower width inside it.
+     */
+    const val MAPLIBRE_OTHER_LINE_WIDTH = 3.0f
+    const val MAPLIBRE_RAIL_OUTLINE_WIDTH = 4.0f
+    const val MAPLIBRE_RAIL_BAND_WIDTH = 3.2f
+    const val GOOGLE_OTHER_LINE_WIDTH_PX = 7f
+    const val GOOGLE_RAIL_OUTLINE_WIDTH_PX = 9.5f
+    const val GOOGLE_RAIL_BAND_WIDTH_PX = 8f
 
     fun resolveLineColor(colorHex: String?, isDarkTheme: Boolean, isExtra: Boolean): String {
         if (isExtra) return if (isDarkTheme) "#78909C" else "#90A4AE"
@@ -32,9 +51,10 @@ object MapGeoJsonBuilder {
     }
 
     /**
-     * Line colour by kind: JR is the black/white railway map symbol (black
-     * dashes over a white casing, drawn by the renderers), Shinkansen is
-     * green, everything else keeps its line colour. Extra (closed) lines
+     * Dash/line colour by kind: JR and Shinkansen both render as the
+     * outline + white band + dashes railway symbol (drawn by the
+     * renderers), differing only in dash colour — JR black, Shinkansen
+     * green. Everything else keeps its line colour. Extra (closed) lines
      * stay grey regardless of kind, per docs/04.
      */
     fun resolveLineColor(segment: MapLineSegment, isDarkTheme: Boolean): String = when {
@@ -243,11 +263,18 @@ object MapGeoJsonBuilder {
                 val ringColor = style.ringArgb?.let { argbToHex(it) } ?: "#000000"
                 val ringAlpha = if (style.ringArgb != null) 1.0 else 0.0
                 val ringRadius = radius * 1.55
+                // Accessed-station centre dot (attribute mode): a third
+                // circle layer above the pin; centerDotAlpha 0 hides it.
+                // Its radius stays well inside the pin, clear of the ring.
+                val centerDotColor = style.centerDotArgb?.let { argbToHex(it) } ?: "#000000"
+                val centerDotAlpha = if (style.centerDotArgb != null) 1.0 else 0.0
+                val centerDotRadius = radius * style.centerDotRadiusScale
                 append(
                     """{"type":"Feature","properties":{"stationId":"${esc(pin.stationId)}","kind":"${pin.kind.name}",""" +
                         """"color":"${argbToHex(style.fillArgb)}","alpha":${style.alpha.coerceIn(0f, 1f)},""" +
                         """"stroke":"${argbToHex(style.strokeArgb)}","strokeWidth":${style.strokeWidthPx},""" +
-                        """"radius":$radius,"ringColor":"$ringColor","ringAlpha":$ringAlpha,"ringRadius":$ringRadius},""" +
+                        """"radius":$radius,"ringColor":"$ringColor","ringAlpha":$ringAlpha,"ringRadius":$ringRadius,""" +
+                        """"centerDotColor":"$centerDotColor","centerDotAlpha":$centerDotAlpha,"centerDotRadius":$centerDotRadius},""" +
                         """"geometry":{"type":"Point","coordinates":[${pin.lng},${pin.lat}]}}""",
                 )
             }

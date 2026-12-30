@@ -198,6 +198,9 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     }
                     getMapAsync { map ->
                         mapInstance = map
+                        // The app draws its own compass button; the SDK's
+                        // built-in compass would duplicate it.
+                        map.uiSettings.isCompassEnabled = false
                         // Initial position already reflects the latest camera
                         // state, so any pending command counts as applied.
                         lastAppliedCommandSequence = latestPayload.cameraCommand?.sequence
@@ -312,30 +315,37 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 }
             }
 
-            // Railway lines: JR is the black/white map symbol (black outline,
-            // white band, black dashes on top); Shinkansen green and other
-            // lines keep their colour. Dash patterns cannot be data-driven,
-            // so JR gets its own filtered layers over the same source.
-            if (style.getLayer("lyr_moyorie_lines_jr_outline") == null) {
+            // Railway lines: JR and Shinkansen share the same map symbol
+            // (dark outline, white band, coloured dashes on top) and differ
+            // only in dash colour (black / green, carried by the `color`
+            // property); other lines keep their colour as a solid line.
+            // Dash patterns cannot be data-driven, so JR/Shinkansen get
+            // their own filtered layers over the same source. The symbol's
+            // total width is only ~1.33x an ordinary line.
+            val railKindFilter = Expression.any(
+                Expression.eq(Expression.get("kind"), Expression.literal("JR")),
+                Expression.eq(Expression.get("kind"), Expression.literal("SHINKANSEN")),
+            )
+            if (style.getLayer("lyr_moyorie_lines_rail_outline") == null) {
                 style.addLayer(
-                    LineLayer("lyr_moyorie_lines_jr_outline", SRC_LINES_MAIN)
+                    LineLayer("lyr_moyorie_lines_rail_outline", SRC_LINES_MAIN)
                         .withProperties(
-                            lineColor(Color.parseColor(MapGeoJsonBuilder.JR_OUTLINE_HEX)),
-                            lineWidth(5.6f),
+                            lineColor(Color.parseColor(MapGeoJsonBuilder.RAIL_OUTLINE_HEX)),
+                            lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_OUTLINE_WIDTH),
                             lineOpacity(0.9f),
                         )
-                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
+                        .withFilter(railKindFilter),
                 )
             }
-            if (style.getLayer("lyr_moyorie_lines_jr_casing") == null) {
+            if (style.getLayer("lyr_moyorie_lines_rail_casing") == null) {
                 style.addLayer(
-                    LineLayer("lyr_moyorie_lines_jr_casing", SRC_LINES_MAIN)
+                    LineLayer("lyr_moyorie_lines_rail_casing", SRC_LINES_MAIN)
                         .withProperties(
-                            lineColor(Color.parseColor(MapGeoJsonBuilder.JR_CASING_HEX)),
-                            lineWidth(4.4f),
+                            lineColor(Color.parseColor(MapGeoJsonBuilder.RAIL_CASING_HEX)),
+                            lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_BAND_WIDTH),
                             lineOpacity(0.95f),
                         )
-                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
+                        .withFilter(railKindFilter),
                 )
             }
             if (style.getLayer("lyr_moyorie_lines_main") == null) {
@@ -343,22 +353,27 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     LineLayer("lyr_moyorie_lines_main", SRC_LINES_MAIN)
                         .withProperties(
                             lineColor(Expression.get("color")),
-                            lineWidth(3.0f),
+                            lineWidth(MapGeoJsonBuilder.MAPLIBRE_OTHER_LINE_WIDTH),
                             lineOpacity(0.9f),
                         )
-                        .withFilter(Expression.neq(Expression.get("kind"), Expression.literal("JR"))),
+                        .withFilter(
+                            Expression.all(
+                                Expression.neq(Expression.get("kind"), Expression.literal("JR")),
+                                Expression.neq(Expression.get("kind"), Expression.literal("SHINKANSEN")),
+                            ),
+                        ),
                 )
             }
-            if (style.getLayer("lyr_moyorie_lines_jr_dash") == null) {
+            if (style.getLayer("lyr_moyorie_lines_rail_dash") == null) {
                 style.addLayer(
-                    LineLayer("lyr_moyorie_lines_jr_dash", SRC_LINES_MAIN)
+                    LineLayer("lyr_moyorie_lines_rail_dash", SRC_LINES_MAIN)
                         .withProperties(
                             lineColor(Expression.get("color")),
-                            lineWidth(4.4f),
+                            lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_BAND_WIDTH),
                             lineDasharray(arrayOf(1.6f, 1.6f)),
                             lineOpacity(0.95f),
                         )
-                        .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("JR"))),
+                        .withFilter(railKindFilter),
                 )
             }
             if (style.getLayer("lyr_moyorie_lines_extra") == null) {
@@ -429,6 +444,19 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                         circleRadius(Expression.get("radius")),
                         circleStrokeColor(Expression.get("stroke")),
                         circleStrokeWidth(Expression.get("strokeWidth")),
+                    ),
+                )
+            }
+            if (style.getLayer("lyr_moyorie_pin_center_dots") == null) {
+                // Accessed-station centre dot (attribute mode), above the
+                // pin fill and well inside the designated ring;
+                // centerDotAlpha hides pins without a dot.
+                style.addLayer(
+                    CircleLayer("lyr_moyorie_pin_center_dots", SRC_PINS).withProperties(
+                        circleColor(Expression.get("centerDotColor")),
+                        circleOpacity(Expression.get("centerDotAlpha")),
+                        circleRadius(Expression.get("centerDotRadius")),
+                        circleStrokeWidth(0f),
                     ),
                 )
             }

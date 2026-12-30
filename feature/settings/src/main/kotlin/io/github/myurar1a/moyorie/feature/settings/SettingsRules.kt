@@ -72,7 +72,7 @@ object SettingsRules {
     // clamped here so a restored backup with out-of-range values cannot
     // push a slider outside its range.
     fun clampMinDistanceMeters(v: Float): Float = v.coerceIn(0f, 100f)
-    fun clampAutoFillMaxAccuracyMeters(v: Float): Float = v.coerceIn(10f, 500f)
+    fun clampAutoFillMaxAccuracyMeters(v: Float): Float = v.coerceIn(10f, 1_000f)
     fun clampTrackLogMinIntervalMs(v: Long): Long = v.coerceIn(1_000L, 60_000L)
     fun clampTrackLogMinDistanceMeters(v: Float): Float = v.coerceIn(0f, 200f)
     fun clampTrackLogAccuracyFilterMeters(v: Float): Float = v.coerceIn(10f, 500f)
@@ -82,6 +82,7 @@ object SettingsRules {
     fun clampDefaultTargetRadiusMeters(v: Int): Int = v.coerceIn(50, 2_000)
     fun clampTtsSpeechRate(v: Float): Float = v.coerceIn(0.5f, 2.0f)
     fun clampBannerDurationSec(v: Int): Int = v.coerceIn(1, 15)
+    fun clampVibrationRepeatCount(v: Int): Int = v.coerceIn(2, 5)
 
     /**
      * Validates the random re-notification interval bounds. Returns an

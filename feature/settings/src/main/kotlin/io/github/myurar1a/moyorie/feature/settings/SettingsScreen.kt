@@ -1,23 +1,33 @@
 package io.github.myurar1a.moyorie.feature.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,12 +37,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.myurar1a.moyorie.core.model.AppSettings
@@ -46,12 +62,16 @@ import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TtsTargetFilter
 import io.github.myurar1a.moyorie.core.model.VibrationPattern
 import io.github.myurar1a.moyorie.core.ui.AccessedFillColorSelector
+import io.github.myurar1a.moyorie.core.ui.ColorMath
+import io.github.myurar1a.moyorie.core.ui.HsvColorPicker
 import io.github.myurar1a.moyorie.core.ui.PresetCatalog
 import io.github.myurar1a.moyorie.core.ui.PresetNumericField
+import io.github.myurar1a.moyorie.core.ui.PresetRangeField
 import io.github.myurar1a.moyorie.core.ui.SettingEnumChipRow
 import io.github.myurar1a.moyorie.core.ui.SettingSwitchRow
 import io.github.myurar1a.moyorie.core.ui.SettingsValueFormat
 import io.github.myurar1a.moyorie.core.ui.StationPinColorModeSelector
+import io.github.myurar1a.moyorie.core.ui.argbLongToColor
 import kotlin.math.roundToInt
 
 /** Detail screens reachable from inside the settings tab. */
@@ -61,13 +81,16 @@ private enum class SettingsDetail {
     RENOTIFY,
     MAP_COLORS,
     STYLE_URLS,
+    BANNER,
     SUPPRESS_PACKAGES,
 }
 
 /**
- * Settings tab: 11 accordion categories with current-value summaries
- * (only the first starts expanded), grouped detail screens for dense
- * sub-settings, and preset+custom fields for every numeric value.
+ * Settings tab: 11 accordion categories (large rounded cards with icon
+ * chips; only the first starts expanded), grouped detail screens for
+ * dense sub-settings, and stepped-slider + custom fields for every
+ * numeric value. List scroll and expansion state are hoisted above the
+ * detail switch so returning from a detail screen restores them.
  *
  * [onTestVibration] is a delegation point: actual vibration playback is
  * implemented on the tracking side and wired by the app, mirroring the
@@ -85,7 +108,7 @@ fun SettingsScreen(
     onReopenOnboarding: () -> Unit,
     onDismissDbMessage: () -> Unit,
     onDismissSettingsMessage: () -> Unit = {},
-    onTestVibration: (VibrationPattern) -> Unit = {},
+    onTestVibration: (VibrationPattern, Int) -> Unit = { _, _ -> },
     onRefetchStationDataForAttr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -99,10 +122,14 @@ fun SettingsScreen(
         detailName = SettingsDetail.NONE.name
     }
 
+    // Hoisted above the list/detail switch: returning from a detail
+    // screen restores the list scroll position and expanded categories.
+    val listState = rememberLazyListState()
+    val expandedStates = remember { mutableStateMapOf<String, Boolean>() }
+
     var showExtraEnableDialog by rememberSaveable { mutableStateOf(false) }
     var showExtraDisableDialog by rememberSaveable { mutableStateOf(false) }
     var newPkgInput by rememberSaveable { mutableStateOf("") }
-    var renotifyError by rememberSaveable { mutableStateOf<String?>(null) }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -110,6 +137,8 @@ fun SettingsScreen(
     ) {
         when (detail) {
             SettingsDetail.NONE -> SettingsCategoryList(
+                listState = listState,
+                expandedStates = expandedStates,
                 uiState = uiState,
                 advanced = advanced,
                 onUpdateSettings = onUpdateSettings,
@@ -198,7 +227,7 @@ fun SettingsScreen(
             }
 
             SettingsDetail.RENOTIFY -> DetailScaffold(
-                title = "再通知の詳細",
+                title = "最寄駅の再通知",
                 onBack = { detailName = SettingsDetail.NONE.name },
             ) {
                 Text(
@@ -224,54 +253,22 @@ fun SettingsScreen(
                     range = 1..120,
                     enabled = s.reNotifyMode == ReNotifyMode.FIXED,
                 ) { v -> onUpdateSettings { it.copy(reNotifyFixedMinutes = v) } }
-                IntField(
-                    title = "ランダム間隔の下限",
-                    description = SettingsDescriptions.RENOTIFY_RANDOM_MIN,
-                    value = s.reNotifyRandomMinMinutes,
-                    presets = PresetCatalog.reNotifyRandomMinMinutes,
+                PresetRangeField(
+                    title = "ランダム間隔",
+                    description = SettingsDescriptions.RENOTIFY_RANDOM,
+                    minValue = s.reNotifyRandomMinMinutes,
+                    maxValue = s.reNotifyRandomMaxMinutes,
+                    presets = PresetCatalog.reNotifyRandomMinutes,
                     format = { "${it}分" },
-                    range = 1..120,
+                    customRange = 1..120,
                     enabled = s.reNotifyMode == ReNotifyMode.RANDOM,
-                ) { v ->
-                    val error = SettingsRules.validateReNotifyRandomRange(v, s.reNotifyRandomMaxMinutes)
-                    if (error != null) {
-                        renotifyError = error
-                    } else {
-                        renotifyError = null
-                        onUpdateSettings { it.copy(reNotifyRandomMinMinutes = v) }
+                ) { min, max ->
+                    onUpdateSettings {
+                        it.copy(
+                            reNotifyRandomMinMinutes = min,
+                            reNotifyRandomMaxMinutes = max,
+                        )
                     }
-                }
-                IntField(
-                    title = "ランダム間隔の上限",
-                    description = SettingsDescriptions.RENOTIFY_RANDOM_MAX,
-                    value = s.reNotifyRandomMaxMinutes,
-                    presets = PresetCatalog.reNotifyRandomMaxMinutes,
-                    format = { "${it}分" },
-                    range = 1..120,
-                    enabled = s.reNotifyMode == ReNotifyMode.RANDOM,
-                ) { v ->
-                    val error = SettingsRules.validateReNotifyRandomRange(s.reNotifyRandomMinMinutes, v)
-                    if (error != null) {
-                        renotifyError = error
-                    } else {
-                        renotifyError = null
-                        onUpdateSettings { it.copy(reNotifyRandomMaxMinutes = v) }
-                    }
-                }
-                val currentRangeError = if (s.reNotifyMode == ReNotifyMode.RANDOM) {
-                    SettingsRules.validateReNotifyRandomRange(
-                        s.reNotifyRandomMinMinutes,
-                        s.reNotifyRandomMaxMinutes,
-                    )
-                } else {
-                    null
-                }
-                (renotifyError ?: currentRangeError)?.let { error ->
-                    Text(
-                        error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
                 }
                 SettingSwitchRow(
                     title = "バナー・読み上げも連動する",
@@ -279,6 +276,17 @@ fun SettingsScreen(
                     checked = s.reNotifyWithBannerAndTts,
                     enabled = s.reNotifyMode != ReNotifyMode.OFF,
                 ) { on -> onUpdateSettings { it.copy(reNotifyWithBannerAndTts = on) } }
+                HorizontalDivider()
+                // Cooldown lives here now, but stays independent of the
+                // re-notification interval above (no linkage).
+                IntField(
+                    title = "同一駅通知クールダウン",
+                    description = SettingsDescriptions.RENOTIFY_COOLDOWN,
+                    value = s.reNotifyCooldownMinutes,
+                    presets = PresetCatalog.reNotifyCooldownMinutes,
+                    format = { if (it == 0) "常に" else "${it}分" },
+                    range = 0..1440,
+                ) { v -> onUpdateSettings { it.copy(reNotifyCooldownMinutes = v) } }
             }
 
             SettingsDetail.MAP_COLORS -> DetailScaffold(
@@ -341,6 +349,33 @@ fun SettingsScreen(
                 )
             }
 
+            SettingsDetail.BANNER -> DetailScaffold(
+                title = "通知バナーの詳細",
+                onBack = { detailName = SettingsDetail.NONE.name },
+            ) {
+                SettingSwitchRow(
+                    title = "通知バナーオーバーレイ",
+                    description = SettingsDescriptions.BANNER_OVERLAY,
+                    checked = s.bannerOverlayEnabled,
+                ) { on -> onUpdateSettings { it.copy(bannerOverlayEnabled = on) } }
+                IntField(
+                    title = "通知バナー表示時間",
+                    description = SettingsDescriptions.BANNER_DURATION,
+                    value = s.bannerDurationSec,
+                    presets = PresetCatalog.bannerDurationSec,
+                    format = { "${it}秒" },
+                    range = 1..15,
+                    enabled = s.bannerOverlayEnabled,
+                ) { v -> onUpdateSettings { it.copy(bannerDurationSec = v) } }
+                BannerBackgroundField(
+                    colorHex = s.bannerBackgroundColorHex,
+                    enabled = s.bannerOverlayEnabled,
+                    onColorChange = { hex ->
+                        onUpdateSettings { it.copy(bannerBackgroundColorHex = hex) }
+                    },
+                )
+            }
+
             SettingsDetail.SUPPRESS_PACKAGES -> DetailScaffold(
                 title = "抑止パッケージ管理",
                 onBack = { detailName = SettingsDetail.NONE.name },
@@ -350,11 +385,6 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                SettingSwitchRow(
-                    title = "対象アプリ起動中は音・バイブ・読み上げを抑止",
-                    description = SettingsDescriptions.SUPPRESS_FOREGROUND,
-                    checked = s.suppressWhenTargetAppForeground,
-                ) { on -> onUpdateSettings { it.copy(suppressWhenTargetAppForeground = on) } }
                 OutlinedButton(onClick = onOpenUsageAccessSettings) {
                     Text("使用状況へのアクセス設定")
                 }
@@ -439,6 +469,8 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsCategoryList(
+    listState: LazyListState,
+    expandedStates: MutableMap<String, Boolean>,
     uiState: SettingsUiState,
     advanced: AdvancedSettingsAvailability,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -446,7 +478,7 @@ private fun SettingsCategoryList(
     onOpenOverlaySettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onTestTtsSpeak: () -> Unit,
-    onTestVibration: (VibrationPattern) -> Unit,
+    onTestVibration: (VibrationPattern, Int) -> Unit,
     onReopenOnboarding: () -> Unit,
     onDismissDbMessage: () -> Unit,
     onDismissSettingsMessage: () -> Unit,
@@ -458,15 +490,19 @@ private fun SettingsCategoryList(
     val extraCount = uiState.metadata?.extraStationCount ?: 0
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         uiState.settingsStatusMessage?.let { msg ->
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -483,6 +519,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "測位・自動記録",
+                iconRes = R.drawable.ic_settings_location,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryLocation(s),
                 initiallyExpanded = true,
             ) {
@@ -502,14 +540,6 @@ private fun SettingsCategoryList(
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
-                FloatField(
-                    title = "最小移動距離",
-                    description = SettingsDescriptions.MIN_DISTANCE,
-                    value = s.minDistanceMeters,
-                    presets = PresetCatalog.minDistanceMeters,
-                    format = { SettingsValueFormat.formatMeters(it) },
-                    range = 0f..100f,
-                ) { v -> onUpdateSettings { it.copy(minDistanceMeters = v) } }
                 SettingSwitchRow(
                     title = "自動アクセス記録",
                     description = SettingsDescriptions.AUTO_FILL,
@@ -521,15 +551,49 @@ private fun SettingsCategoryList(
                     checked = s.autoFillAllowWarp,
                     enabled = s.autoFillEnabled,
                 ) { on -> onUpdateSettings { it.copy(autoFillAllowWarp = on) } }
-                FloatField(
-                    title = "自動記録する最大測位誤差",
-                    description = SettingsDescriptions.AUTO_FILL_MAX_ACCURACY,
-                    value = s.autoFillMaxAccuracyMeters,
-                    presets = PresetCatalog.autoFillMaxAccuracyMeters,
-                    format = { SettingsValueFormat.formatMeters(it) },
-                    range = 10f..500f,
-                    enabled = s.autoFillEnabled,
-                ) { v -> onUpdateSettings { it.copy(autoFillMaxAccuracyMeters = v) } }
+                // Threshold group: two stepped sliders, independent values.
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "測位のしきい値",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        FloatField(
+                            title = "最小移動距離",
+                            description = SettingsDescriptions.MIN_DISTANCE,
+                            value = s.minDistanceMeters,
+                            presets = PresetCatalog.minDistanceMeters,
+                            format = { SettingsValueFormat.formatMeters(it) },
+                            range = 0f..100f,
+                        ) { v -> onUpdateSettings { it.copy(minDistanceMeters = v) } }
+                        FloatField(
+                            title = "自動記録する最大測位誤差",
+                            description = SettingsDescriptions.AUTO_FILL_MAX_ACCURACY,
+                            value = s.autoFillMaxAccuracyMeters,
+                            presets = PresetCatalog.autoFillMaxAccuracyMeters,
+                            format = { SettingsValueFormat.formatMeters(it) },
+                            range = 10f..1_000f,
+                            // Warp recording bypasses the accuracy gate;
+                            // the value itself is kept untouched.
+                            enabled = s.autoFillEnabled && !s.autoFillAllowWarp,
+                        ) { v -> onUpdateSettings { it.copy(autoFillMaxAccuracyMeters = v) } }
+                        if (s.autoFillAllowWarp) {
+                            Text(
+                                "ワープ記録が有効なため、この設定は使われません",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -537,6 +601,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "移動記録",
+                iconRes = R.drawable.ic_settings_route,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryTrackLog(s),
                 initiallyExpanded = false,
             ) {
@@ -547,7 +613,6 @@ private fun SettingsCategoryList(
                 ) { on -> onUpdateSettings { it.copy(trackLogEnabled = on) } }
                 DetailLinkRow(
                     title = "移動記録の詳細",
-                    summary = SettingsDescriptions.summaryTrackLog(s),
                     description = "最小間隔・最小距離・誤差フィルタ・保持日数・上限サイズ",
                 ) { onOpenDetail(SettingsDetail.TRACK_LOG) }
             }
@@ -557,6 +622,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "周辺駅・計算",
+                iconRes = R.drawable.ic_settings_radar,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryNearby(s),
                 initiallyExpanded = false,
             ) {
@@ -625,6 +692,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "地図・表示",
+                iconRes = R.drawable.ic_settings_map,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryMap(s),
                 initiallyExpanded = false,
             ) {
@@ -648,17 +717,15 @@ private fun SettingsCategoryList(
                 ) { mode -> onUpdateSettings { it.copy(themeMode = mode) } }
                 DetailLinkRow(
                     title = "地図スタイルURL",
-                    summary = if (s.mapEngine == MapEngine.MAPLIBRE) {
-                        "MapLibre用スタイルを設定"
+                    description = if (s.mapEngine == MapEngine.MAPLIBRE) {
+                        SettingsDescriptions.STYLE_URL
                     } else {
-                        "Google Maps使用中は無効"
+                        "Google Maps使用中は無効です。"
                     },
-                    description = SettingsDescriptions.STYLE_URL,
                     enabled = s.mapEngine == MapEngine.MAPLIBRE,
                 ) { onOpenDetail(SettingsDetail.STYLE_URLS) }
                 DetailLinkRow(
                     title = "駅アイコンの色・エリアの塗り",
-                    summary = SettingsDescriptions.summaryMap(s),
                     description = SettingsDescriptions.STATION_PIN_COLOR,
                 ) { onOpenDetail(SettingsDetail.MAP_COLORS) }
                 SettingSwitchRow(
@@ -690,8 +757,13 @@ private fun SettingsCategoryList(
                     range = AppSettings.MIN_CIRCLE_INTERVAL_METERS..AppSettings.MAX_CIRCLE_INTERVAL_METERS,
                     enabled = s.showRadarCircles,
                 ) { v -> onUpdateSettings { it.copy(distanceCircleIntervalMeters = v) } }
-                CircleCountStepper(
-                    count = s.distanceCircleCount,
+                IntField(
+                    title = "サークル個数",
+                    description = SettingsDescriptions.DISTANCE_CIRCLE_COUNT,
+                    value = s.distanceCircleCount,
+                    presets = PresetCatalog.distanceCircleCount,
+                    format = { "${it}個" },
+                    range = AppSettings.MIN_CIRCLE_COUNT..AppSettings.MAX_CIRCLE_COUNT,
                     enabled = s.showRadarCircles,
                 ) { v -> onUpdateSettings { it.copy(distanceCircleCount = v) } }
                 SettingSwitchRow(
@@ -707,24 +779,17 @@ private fun SettingsCategoryList(
             }
         }
 
-        // 5. Notifications
+        // 5. Notifications & suppression
         item {
             AccordionSectionCard(
-                title = "通知",
+                title = "通知・抑止",
+                iconRes = R.drawable.ic_settings_bell,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryNotifications(s),
                 initiallyExpanded = false,
             ) {
-                IntField(
-                    title = "同一駅の通知クールダウン",
-                    description = SettingsDescriptions.RENOTIFY_COOLDOWN,
-                    value = s.reNotifyCooldownMinutes,
-                    presets = PresetCatalog.reNotifyCooldownMinutes,
-                    format = { if (it == 0) "常に" else "${it}分" },
-                    range = 0..1440,
-                ) { v -> onUpdateSettings { it.copy(reNotifyCooldownMinutes = v) } }
                 DetailLinkRow(
-                    title = "最寄駅に留まる間の再通知",
-                    summary = SettingsDescriptions.reNotifySummary(s),
+                    title = "最寄駅の再通知",
                     description = SettingsDescriptions.RENOTIFY,
                 ) { onOpenDetail(SettingsDetail.RENOTIFY) }
                 SettingSwitchRow(
@@ -744,14 +809,43 @@ private fun SettingsCategoryList(
                     title = "バイブレーション",
                     description = SettingsDescriptions.VIBRATION,
                     options = VibrationPattern.entries.map { pattern ->
-                        pattern to SettingsDescriptions.vibrationLabel(pattern)
+                        pattern to SettingsDescriptions.vibrationLabel(
+                            pattern, s.vibrationRepeatCount,
+                        )
                     },
                     selected = s.vibrationPattern,
                 ) { pattern -> onUpdateSettings { it.copy(vibrationPattern = pattern) } }
+                if (s.vibrationPattern == VibrationPattern.REPEAT) {
+                    SettingEnumChipRow(
+                        title = "繰り返し回数",
+                        description = SettingsDescriptions.VIBRATION_REPEAT_COUNT,
+                        options = (2..5).map { count -> count to "${count}回" },
+                        selected = SettingsRules.clampVibrationRepeatCount(
+                            s.vibrationRepeatCount,
+                        ),
+                    ) { count ->
+                        onUpdateSettings { it.copy(vibrationRepeatCount = count) }
+                    }
+                }
                 OutlinedButton(
-                    onClick = { onTestVibration(s.vibrationPattern) },
+                    onClick = {
+                        onTestVibration(s.vibrationPattern, s.vibrationRepeatCount)
+                    },
                     enabled = s.vibrationPattern != VibrationPattern.NONE,
                 ) { Text("バイブレーションテスト") }
+                HorizontalDivider()
+                SettingSwitchRow(
+                    title = "対象アプリ起動中は音・バイブ・読み上げを抑止",
+                    description = SettingsDescriptions.SUPPRESS_FOREGROUND,
+                    checked = s.suppressWhenTargetAppForeground,
+                ) { on -> onUpdateSettings { it.copy(suppressWhenTargetAppForeground = on) } }
+                DetailLinkRow(
+                    title = "抑止パッケージ管理",
+                    description = SettingsDescriptions.SUPPRESS_PACKAGES,
+                ) { onOpenDetail(SettingsDetail.SUPPRESS_PACKAGES) }
+                OutlinedButton(onClick = onOpenUsageAccessSettings) {
+                    Text("使用状況へのアクセス設定")
+                }
             }
         }
 
@@ -759,6 +853,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "読み上げ",
+                iconRes = R.drawable.ic_settings_speaker,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryTts(s),
                 initiallyExpanded = false,
             ) {
@@ -804,10 +900,12 @@ private fun SettingsCategoryList(
             }
         }
 
-        // 7. Overlay & suppression
+        // 7. Overlay
         item {
             AccordionSectionCard(
-                title = "オーバーレイ・抑止",
+                title = "オーバーレイ",
+                iconRes = R.drawable.ic_settings_overlay,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryOverlay(s),
                 initiallyExpanded = false,
             ) {
@@ -830,15 +928,10 @@ private fun SettingsCategoryList(
                     description = SettingsDescriptions.BANNER_OVERLAY,
                     checked = s.bannerOverlayEnabled,
                 ) { on -> onUpdateSettings { it.copy(bannerOverlayEnabled = on) } }
-                IntField(
-                    title = "通知バナー表示時間",
-                    description = SettingsDescriptions.BANNER_DURATION,
-                    value = s.bannerDurationSec,
-                    presets = PresetCatalog.bannerDurationSec,
-                    format = { "${it}秒" },
-                    range = 1..15,
-                    enabled = s.bannerOverlayEnabled,
-                ) { v -> onUpdateSettings { it.copy(bannerDurationSec = v) } }
+                DetailLinkRow(
+                    title = "通知バナーの詳細",
+                    description = SettingsDescriptions.BANNER_DETAIL,
+                ) { onOpenDetail(SettingsDetail.BANNER) }
                 SettingSwitchRow(
                     title = "常駐ミニHUDオーバーレイ",
                     description = SettingsDescriptions.MINI_HUD,
@@ -865,19 +958,6 @@ private fun SettingsCategoryList(
                     selected = s.miniHudTapAction,
                     enabled = s.miniHudEnabled,
                 ) { action -> onUpdateSettings { it.copy(miniHudTapAction = action) } }
-                SettingSwitchRow(
-                    title = "対象アプリ起動中は音・バイブ・読み上げを抑止",
-                    description = SettingsDescriptions.SUPPRESS_FOREGROUND,
-                    checked = s.suppressWhenTargetAppForeground,
-                ) { on -> onUpdateSettings { it.copy(suppressWhenTargetAppForeground = on) } }
-                DetailLinkRow(
-                    title = "抑止パッケージ管理",
-                    summary = "${s.targetAppPackages.size}件登録",
-                    description = SettingsDescriptions.SUPPRESS_PACKAGES,
-                ) { onOpenDetail(SettingsDetail.SUPPRESS_PACKAGES) }
-                OutlinedButton(onClick = onOpenUsageAccessSettings) {
-                    Text("使用状況へのアクセス設定")
-                }
             }
         }
 
@@ -885,6 +965,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "駅データ",
+                iconRes = R.drawable.ic_settings_database,
+                expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryStationData(uiState.metadata?.versionTag),
                 initiallyExpanded = false,
             ) {
@@ -950,6 +1032,8 @@ private fun SettingsCategoryList(
             item {
                 AccordionSectionCard(
                     title = "特権管理",
+                    iconRes = R.drawable.ic_settings_shield,
+                    expandedStates = expandedStates,
                     summary = uiState.privilegeBackendName,
                     initiallyExpanded = false,
                 ) {
@@ -966,6 +1050,8 @@ private fun SettingsCategoryList(
             item {
                 AccordionSectionCard(
                     title = "アプリ更新",
+                    iconRes = R.drawable.ic_settings_update,
+                    expandedStates = expandedStates,
                     summary = uiState.updaterChannelName,
                     initiallyExpanded = false,
                 ) {
@@ -981,6 +1067,8 @@ private fun SettingsCategoryList(
         item {
             AccordionSectionCard(
                 title = "クレジット・プライバシー",
+                iconRes = R.drawable.ic_settings_info,
+                expandedStates = expandedStates,
                 summary = "CC BY-SA 4.0",
                 initiallyExpanded = false,
             ) {
@@ -998,33 +1086,70 @@ private fun SettingsCategoryList(
     }
 }
 
+/**
+ * Stellar-style category card: large rounded corners, a blue icon chip
+ * on the left, bold title + summary, and a chevron on the right.
+ * Expansion state lives in [expandedStates] (hoisted by the caller) so
+ * it survives trips to detail screens.
+ */
 @Composable
 private fun AccordionSectionCard(
     title: String,
+    iconRes: Int,
+    expandedStates: MutableMap<String, Boolean>,
     summary: String,
     initiallyExpanded: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val expanded = expandedStates[title] ?: initiallyExpanded
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .clickable { expandedStates[title] = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
                     Text(
                         summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(if (expanded) "▲" else "▼", style = MaterialTheme.typography.labelLarge)
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings_chevron_down),
+                    contentDescription = if (expanded) "閉じる" else "開く",
+                    modifier = Modifier
+                        .size(28.dp)
+                        .rotate(if (expanded) 180f else 0f),
+                )
             }
             if (expanded) {
                 content()
@@ -1033,10 +1158,10 @@ private fun AccordionSectionCard(
     }
 }
 
+/** Link row to a detail screen: title + description, chevron only. */
 @Composable
 private fun DetailLinkRow(
     title: String,
-    summary: String,
     description: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
@@ -1044,14 +1169,17 @@ private fun DetailLinkRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 56.dp)
             .alpha(if (enabled) 1f else 0.5f)
             .clickable(enabled = enabled) { onClick() },
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
             if (description != null) {
                 Text(
                     description,
@@ -1060,12 +1188,11 @@ private fun DetailLinkRow(
                 )
             }
         }
-        Text(
-            summary,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Icon(
+            painter = painterResource(R.drawable.ic_settings_chevron_right),
+            contentDescription = null,
+            modifier = Modifier.size(24.dp),
         )
-        Text("  ›", style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -1079,18 +1206,27 @@ private fun DetailScaffold(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 戻る") }
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            IconButton(onClick = onBack) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_settings_arrow_back),
+                    contentDescription = "戻る",
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
         }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             content()
         }
@@ -1208,40 +1344,106 @@ private fun IntervalField(
     )
 }
 
+/**
+ * Banner background color: unset (null) = theme default. A mock banner
+ * previews the result; text color is auto-picked black/white by
+ * [ColorMath.readableTextColorArgb], matching the overlay rendering.
+ */
 @Composable
-private fun CircleCountStepper(
-    count: Int,
+private fun BannerBackgroundField(
+    colorHex: String?,
     enabled: Boolean,
-    onCountChange: (Int) -> Unit,
+    onColorChange: (String?) -> Unit,
 ) {
-    Row(
+    val customArgb = colorHex?.let { ColorMath.parseHexColor(it) }
+    var localArgb by remember(colorHex) {
+        mutableStateOf(customArgb ?: 0xFF455A64L)
+    }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else 0.5f),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("サークル個数", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                SettingsDescriptions.DISTANCE_CIRCLE_COUNT,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        OutlinedButton(
-            onClick = { onCountChange((count - 1).coerceAtLeast(AppSettings.MIN_CIRCLE_COUNT)) },
-            enabled = enabled && count > AppSettings.MIN_CIRCLE_COUNT,
-        ) { Text("−") }
         Text(
-            " ${count.coerceIn(AppSettings.MIN_CIRCLE_COUNT, AppSettings.MAX_CIRCLE_COUNT)} 個 ",
-            style = MaterialTheme.typography.bodyMedium,
+            "バナー背景色",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
         )
-        OutlinedButton(
-            onClick = { onCountChange((count + 1).coerceAtMost(AppSettings.MAX_CIRCLE_COUNT)) },
-            enabled = enabled && count < AppSettings.MAX_CIRCLE_COUNT,
-        ) { Text("＋") }
+        Text(
+            SettingsDescriptions.BANNER_BACKGROUND,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Mock banner preview.
+        val backgroundColor = customArgb?.let { argbLongToColor(it) }
+            ?: MaterialTheme.colorScheme.surfaceVariant
+        val textColor = customArgb?.let {
+            argbLongToColor(ColorMath.readableTextColorArgb(it))
+        } ?: MaterialTheme.colorScheme.onSurfaceVariant
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = backgroundColor,
+            contentColor = textColor,
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("○○線", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "サンプル駅",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text("現在地から 120m", style = MaterialTheme.typography.bodySmall)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(textColor)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "未アクセス",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = backgroundColor,
+                    )
+                }
+            }
+        }
+
+        SettingEnumChipRow(
+            title = "背景色の指定",
+            options = listOf(false to "テーマ既定", true to "色を指定"),
+            selected = colorHex != null,
+            enabled = enabled,
+        ) { useCustom ->
+            if (useCustom) {
+                onColorChange(ColorMath.formatHexColor(localArgb))
+            } else {
+                onColorChange(null)
+            }
+        }
+        if (colorHex != null) {
+            HsvColorPicker(
+                colorArgb = localArgb,
+                onColorChange = { localArgb = it },
+                enabled = enabled,
+                onColorChangeFinished = {
+                    onColorChange(ColorMath.formatHexColor(localArgb))
+                },
+            )
+            TextButton(
+                onClick = { onColorChange(null) },
+                enabled = enabled,
+            ) { Text("既定に戻す") }
+        }
     }
 }
 

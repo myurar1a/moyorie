@@ -80,6 +80,7 @@ moyorie/
 │   ├── engine/                  # [Pure Kotlin] 距離計算Strategy, 空間グリッド, ボロノイ, 正規化検索
 │   ├── location/                # LocationSource I/F + AospLocationSource
 │   ├── map/                     # MapRenderer I/F + MapLibre実装 + Canvasミニレーダー
+│   ├── ui/                      # 設定・レイヤーシート共通UI（刻みスライダー＋カスタム、色選択、プレビュー）
 │   ├── privilege/               # PrivilegeExecutor I/F + NoOpPrivilegeExecutor + 診断モデル
 │   └── updater/                 # AppUpdater I/F + NoOpAppUpdater
 ├── impl/

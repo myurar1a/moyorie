@@ -1,7 +1,7 @@
 package io.github.myurar1a.moyorie.core.ui
 
 /**
- * All preset values for the preset+custom numeric settings, in one place
+ * All step values for the stepped-slider + custom numeric settings, in one place
  * so they can be tuned later without touching UI code.
  *
  * Policy: dense around each setting's default (where users actually
@@ -11,35 +11,36 @@ package io.github.myurar1a.moyorie.core.ui
  */
 object PresetCatalog {
 
-    /** Location interval, ms. Default 3_000. */
+    /** Location interval steps, ms. Default 3_000. Sub-second values are custom-only. */
     val minIntervalMs: List<Long> = listOf(
-        200L, 300L, 500L, 750L, 1_000L, 1_500L, 2_000L, 2_500L, 3_000L,
-        4_000L, 5_000L, 7_500L, 10_000L, 15_000L, 30_000L, 60_000L,
+        1_000L, 2_000L, 3_000L, 4_000L, 5_000L, 10_000L, 15_000L, 30_000L, 60_000L,
     )
 
-    /** Minimum movement distance, m. Default 10. */
+    /** Minimum movement distance steps, m. Default 0. */
     val minDistanceMeters: List<Float> = listOf(
-        0f, 3f, 5f, 8f, 10f, 15f, 20f, 25f, 30f, 40f, 50f, 75f, 100f,
+        0f, 5f, 10f, 15f, 20f, 30f, 40f, 50f, 75f, 100f,
     )
 
-    /** Auto-record max accuracy, m. Default 100. */
+    /** Auto-record max accuracy steps, m. Default 100. */
     val autoFillMaxAccuracyMeters: List<Float> = listOf(
-        10f, 25f, 40f, 50f, 75f, 100f, 125f, 150f, 200f, 300f, 500f,
+        50f, 100f, 200f, 500f, 1_000f,
     )
 
-    /** Track-log min interval, ms. Default 5_000. */
+    /** Track-log minimum interval steps, ms. Default 5_000. */
     val trackLogMinIntervalMs: List<Long> = listOf(
         1_000L, 2_000L, 3_000L, 4_000L, 5_000L, 7_500L, 10_000L,
         15_000L, 20_000L, 30_000L, 45_000L, 60_000L,
     )
 
-    /** Track-log min distance, m. Default 20. */
+    /** Track-log minimum distance steps, m. Default 20. */
     val trackLogMinDistanceMeters: List<Float> = listOf(
         0f, 5f, 10f, 15f, 20f, 25f, 30f, 40f, 50f, 75f, 100f, 150f, 200f,
     )
 
-    /** Track-log accuracy filter, m. Default 100. */
-    val trackLogAccuracyFilterMeters: List<Float> = autoFillMaxAccuracyMeters
+    /** Track-log accuracy filter steps, m. Default 100 (denser than auto-record). */
+    val trackLogAccuracyFilterMeters: List<Float> = listOf(
+        10f, 25f, 40f, 50f, 75f, 100f, 125f, 150f, 200f, 300f, 500f,
+    )
 
     /** Track-log retention, days. Default 30, -1 = unlimited. */
     val trackRetentionDays: List<Int> = listOf(
@@ -64,33 +65,36 @@ object PresetCatalog {
         100, 200, 250, 300, 400, 500, 750, 1_000, 1_500, 2_000, 3_000, 5_000, 10_000,
     )
 
+    /** Distance-circle count steps. Default 3. */
+    val distanceCircleCount: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+
     /** Same-station notification cooldown, minutes. Default 5, 0 = always. */
     val reNotifyCooldownMinutes: List<Int> = listOf(
-        0, 1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60,
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 30, 45, 60,
     )
 
-    /** Fixed re-notification interval, minutes. Default 5. */
+    /** Fixed re-notification interval steps, minutes. Default 5. */
     val reNotifyFixedMinutes: List<Int> = listOf(
-        1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 30, 45, 60,
-    )
-
-    /** Random re-notification lower bound, minutes. Default 3. */
-    val reNotifyRandomMinMinutes: List<Int> = listOf(
         1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30,
     )
 
-    /** Random re-notification upper bound, minutes. Default 8. */
-    val reNotifyRandomMaxMinutes: List<Int> = listOf(
-        2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 30, 45, 60,
-    )
+    /**
+     * Random re-notification interval steps, minutes (same steps as the
+     * fixed interval; one RangeSlider picks lower/upper). Defaults 3..8.
+     */
+    val reNotifyRandomMinutes: List<Int> = reNotifyFixedMinutes
+
+    /** Kept for callers that address the bounds separately. */
+    val reNotifyRandomMinMinutes: List<Int> = reNotifyRandomMinutes
+    val reNotifyRandomMaxMinutes: List<Int> = reNotifyRandomMinutes
 
     /** Default designated-station alert radius, m. Default 500. */
     val defaultTargetRadiusMeters: List<Int> = listOf(
-        50, 100, 150, 200, 250, 300, 400, 500, 650, 750, 1_000, 1_250, 1_500, 2_000,
+        50, 100, 150, 200, 250, 500, 1_000,
     )
 
-    /** Banner display duration, seconds. Default 4. */
-    val bannerDurationSec: List<Int> = listOf(1, 2, 3, 4, 5, 6, 8, 10, 12, 15)
+    /** Banner display duration steps, seconds. Default 5, cap 15. */
+    val bannerDurationSec: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15)
 
     /** TTS speech rate multiplier. Default 1.0. */
     val ttsSpeechRate: List<Float> = listOf(

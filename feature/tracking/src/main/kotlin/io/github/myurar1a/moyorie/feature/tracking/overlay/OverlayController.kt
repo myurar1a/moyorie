@@ -3,7 +3,7 @@ package io.github.myurar1a.moyorie.feature.tracking.overlay
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Color as AndroidColor
 import android.graphics.PixelFormat
 import android.provider.Settings
 import android.view.ContextThemeWrapper
@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -48,6 +49,7 @@ import io.github.myurar1a.moyorie.core.map.R as MapR
 import io.github.myurar1a.moyorie.core.map.StationPinKind
 import io.github.myurar1a.moyorie.core.map.toMapPin
 import io.github.myurar1a.moyorie.core.model.AppSettings
+import io.github.myurar1a.moyorie.core.model.BannerColorPolicy
 import io.github.myurar1a.moyorie.core.model.DeviceLocalState
 import io.github.myurar1a.moyorie.core.model.GeoPoint
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
@@ -129,8 +131,8 @@ class OverlayController @Inject constructor(
     private var lastServiceContext: Context? = null
 
     init {
-        // Foreground + fullscreen suppresses the banner (see
-        // BannerSuppressionPolicy). Dismiss an already-visible banner when
+        // Foreground + (fullscreen or explore tab) suppresses the banner
+        // (see BannerSuppressionPolicy). Dismiss an already-visible banner when
         // suppression turns on; new banners are gated in showBanner.
         mainScope.launch {
             appDisplayStateHolder.state
@@ -164,12 +166,15 @@ class OverlayController @Inject constructor(
         isAccessed: Boolean,
         isTargetAlert: Boolean,
         durationSec: Int,
+        // "#RRGGBB" banner background; null = theme default surface.
+        // Callers pass AppSettings.bannerBackgroundColorHex.
+        backgroundColorHex: String? = null,
     ) {
         lastServiceContext = serviceContext
         // Strict rule: when overlay permission is missing, do NOT fall back to heads-up notification.
         if (!canDrawOverlays(serviceContext)) return
-        // Foreground + fullscreen only: the fullscreen map already shows the
-        // nearest station. This suppresses display; it never reroutes the
+        // Foreground + (fullscreen or explore tab): the explore map already
+        // shows the nearest station. This suppresses display; it never reroutes the
         // banner to a heads-up notification (separate rule, docs/04 2.2).
         if (appDisplayStateHolder.shouldSuppressBanner()) return
         val wm = ContextCompat.getSystemService(serviceContext, WindowManager::class.java) ?: return
@@ -190,7 +195,7 @@ class OverlayController @Inject constructor(
                 if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) {
                     return@withLock
                 }
-                // Same for entering foreground fullscreen while queued.
+                // Same for entering foreground fullscreen / explore tab while queued.
                 if (appDisplayStateHolder.shouldSuppressBanner()) {
                     return@withLock
                 }
@@ -205,7 +210,11 @@ class OverlayController @Inject constructor(
                     setViewTreeSavedStateRegistryOwner(owner)
                     setContent {
                         MaterialTheme {
-                            BannerCard(payload = payload, onDismiss = { dismissBanner(wm, token) })
+                            BannerCard(
+                                payload = payload,
+                                backgroundColorHex = backgroundColorHex,
+                                onDismiss = { dismissBanner(wm, token) },
+                            )
                         }
                     }
                 }
@@ -415,7 +424,7 @@ class OverlayController @Inject constructor(
 
         // Black-flash cover overlay faded out once style finishes loading.
         val coverOverlay = View(themed).apply {
-            setBackgroundColor(Color.parseColor("#FF263238"))
+            setBackgroundColor(AndroidColor.parseColor("#FF263238"))
         }
         val container = FrameLayout(themed).apply {
             setViewTreeLifecycleOwner(owner)
@@ -456,6 +465,7 @@ class OverlayController @Inject constructor(
             }.start()
         }
         mapView.getMapAsync { map ->
+            map.uiSettings.isCompassEnabled = false
             val snapshot = trackingStateHolder.snapshot.value
             val target = snapshot.nearestStation?.station?.let { LatLng(it.lat, it.lng) }
                 ?: LatLng(35.6812, 139.7671)
@@ -601,8 +611,18 @@ class OverlayController @Inject constructor(
 @Composable
 private fun BannerCard(
     payload: BannerPayload,
+    backgroundColorHex: String? = null,
     onDismiss: () -> Unit,
 ) {
+    // Custom background: text color is auto-picked black/white for
+    // contrast. Null/invalid hex keeps the theme default surface.
+    val backgroundArgb = backgroundColorHex?.let { hex ->
+        runCatching { AndroidColor.parseColor(hex).toLong() and 0xFFFFFFFFL }.getOrNull()
+    }
+    val backgroundColor = backgroundArgb?.let { Color(it.toInt()) }
+    val contentColor = backgroundArgb?.let {
+        Color(BannerColorPolicy.textColorArgbForBackground(it).toInt())
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -611,6 +631,8 @@ private fun BannerCard(
         shape = RoundedCornerShape(16.dp),
         tonalElevation = 6.dp,
         shadowElevation = 6.dp,
+        color = backgroundColor ?: MaterialTheme.colorScheme.surface,
+        contentColor = contentColor ?: MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -632,7 +654,10 @@ private fun BannerCard(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Badge {
+            Badge(
+                containerColor = contentColor ?: MaterialTheme.colorScheme.error,
+                contentColor = backgroundColor ?: MaterialTheme.colorScheme.onError,
+            ) {
                 val label = when {
                     payload.isTargetAlert -> "指定駅"
                     payload.isAccessed -> "アクセス済"

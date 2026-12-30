@@ -16,7 +16,7 @@ object SettingsDescriptions {
     const val MIN_INTERVAL =
         "位置情報を取得する間隔です。短いほど最寄駅の変化に早く気づけますが、電池消費が増えます。"
     const val MIN_DISTANCE =
-        "前回位置からこの距離以上動いたときだけ新しい位置として扱います。静止中のふらつきを抑えます。"
+        "前回位置からこの距離以上動いたときだけ新しい位置として扱います。0mでは距離による間引きをしません。"
     const val AUTO_FILL =
         "最寄駅のエリアに入ったときに、その駅を自動でアクセス記録します。"
     const val AUTO_FILL_WARP =
@@ -58,7 +58,7 @@ object SettingsDescriptions {
     const val STYLE_URL =
         "MapLibreで使う地図スタイルのURLです。変更すると、そのホストへ表示範囲に対応するタイル要求が送信されます。"
     const val STATION_PIN_COLOR =
-        "駅アイコンの色の付け方です。駅メモ属性モードではeco/heat/coolの色で表示します。"
+        "駅アイコンの色の付け方です。駅メモ属性モードではeco/heat/coolの色で表示し、アクセス済みは中心の白丸で示します。"
     const val SHOW_LINES =
         "地図上に鉄道路線の線を表示します。"
     const val SHOW_VORONOI =
@@ -76,17 +76,15 @@ object SettingsDescriptions {
     const val ZOOM_BUTTONS =
         "地図右下に拡大・縮小ボタンを表示します。ピンチ操作でも拡大縮小できます。"
 
-    // 5. Notifications
+    // 5. Notifications & suppression
     const val RENOTIFY_COOLDOWN =
-        "同じ駅を短時間に何度も通知しないための間隔です。「常に」は毎回通知します。"
+        "同じ駅を短時間に何度も通知しないための間隔です。「常に」は毎回通知します。再通知の間隔とは独立した設定で、連動しません。"
     const val RENOTIFY =
         "同じ駅が最寄りのまま一定時間が過ぎたら、もう一度通知します。駅メモで同じ駅に留まる間の再アクセスの目安になります。"
     const val RENOTIFY_FIXED =
         "最寄駅になってからこの時間が過ぎるごとに再通知します。"
-    const val RENOTIFY_RANDOM_MIN =
-        "ランダム間隔の下限です。再通知までの時間は下限〜上限の間で毎回変わります。"
-    const val RENOTIFY_RANDOM_MAX =
-        "ランダム間隔の上限です。下限より大きい値を設定してください。"
+    const val RENOTIFY_RANDOM =
+        "再通知までの時間は、下限〜上限の間で毎回ランダムに決まります。"
     const val RENOTIFY_BANNER_TTS =
         "再通知のときに、通知だけでなくバナー表示と音声読み上げも行います。"
     const val DISTINCT_ACCESS_SOUND =
@@ -95,6 +93,8 @@ object SettingsDescriptions {
         "指定駅に近づいたことを知らせる既定の距離です。"
     const val VIBRATION =
         "最寄駅が変わったときや再通知のときに振動で知らせます。対象アプリ起動中の抑止設定に従います。"
+    const val VIBRATION_REPEAT_COUNT =
+        "「繰り返す」を選んだときの振動回数です。"
 
     // 6. TTS
     const val TTS =
@@ -108,13 +108,17 @@ object SettingsDescriptions {
     const val TTS_SPEECH_RATE =
         "読み上げの速さです。"
 
-    // 7. Overlay & suppression
+    // 7. Overlay
     const val OVERLAY_PERMISSION =
         "他アプリの上にバナーやミニHUDを表示するための権限です。未許可でも通常通知は使えます（バナーのみ使用不可）。"
     const val BANNER_OVERLAY =
         "最寄駅の変化を画面上部のバナーで知らせます。"
     const val BANNER_DURATION =
         "バナーを表示し続ける時間です。"
+    const val BANNER_DETAIL =
+        "表示時間と背景色を設定します。"
+    const val BANNER_BACKGROUND =
+        "バナーの背景色です。未設定ではテーマの既定色を使い、色を指定すると文字色は白・黒から読みやすい方を自動で選びます。"
     const val MINI_HUD =
         "小さな常駐ウィンドウで最寄駅を常に表示します。"
     const val MINI_HUD_ALPHA =
@@ -164,30 +168,27 @@ object SettingsDescriptions {
             ReNotifyMode.RANDOM ->
                 "再通知${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分"
         }
-        return "$renotify／バイブ${vibrationLabel(s.vibrationPattern)}"
+        return "$renotify／バイブ${vibrationLabel(s.vibrationPattern, s.vibrationRepeatCount)}" +
+            "／抑止${onOff(s.suppressWhenTargetAppForeground)}"
     }
 
     fun summaryTts(s: AppSettings): String =
         if (s.ttsEnabled) "ON／${"%.1f".format(s.ttsSpeechRate)}倍" else "OFF"
 
     fun summaryOverlay(s: AppSettings): String =
-        "バナー${onOff(s.bannerOverlayEnabled)}／HUD${onOff(s.miniHudEnabled)}／抑止${onOff(s.suppressWhenTargetAppForeground)}"
+        "バナー${onOff(s.bannerOverlayEnabled)}／HUD${onOff(s.miniHudEnabled)}"
 
     fun summaryStationData(versionTag: String?): String = versionTag ?: "読み込み中"
 
-    fun vibrationLabel(pattern: VibrationPattern): String = when (pattern) {
+    fun vibrationLabel(pattern: VibrationPattern, repeatCount: Int = 2): String = when (pattern) {
         VibrationPattern.NONE -> "なし"
         VibrationPattern.SHORT -> "短い"
         VibrationPattern.DOUBLE -> "2回"
         VibrationPattern.LONG -> "長い"
         VibrationPattern.TRIPLE -> "3回"
+        VibrationPattern.REPEAT -> "${repeatCount.coerceIn(2, 5)}回繰り返す"
     }
 
-    fun reNotifySummary(s: AppSettings): String = when (s.reNotifyMode) {
-        ReNotifyMode.OFF -> "OFF"
-        ReNotifyMode.FIXED -> "${s.reNotifyFixedMinutes}分ごと"
-        ReNotifyMode.RANDOM -> "${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分のランダム"
-    }
 
     private fun onOff(value: Boolean): String = if (value) "ON" else "OFF"
 

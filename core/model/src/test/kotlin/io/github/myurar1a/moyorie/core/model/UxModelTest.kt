@@ -122,6 +122,9 @@ class UxModelTest {
 
         val accessed = resolve(StationPinColorMode.ACCESS_STATE, accessed = true)
         assertEquals(0xFF2E7D32L, accessed.fillArgb)
+        // No centre dot in access-state mode: green already means accessed.
+        assertNull(accessed.centerDotArgb)
+        assertNull(unaccessed.centerDotArgb)
 
         // Designated is a red fill in legacy mode, not a ring.
         val designated = resolve(StationPinColorMode.ACCESS_STATE, designated = true)
@@ -140,15 +143,31 @@ class UxModelTest {
 
     @Test
     fun attrModeAccessStateEncoding() {
+        // Attribute fill is always opaque with uniform outline/radius;
+        // accessed is marked by the white centre dot only.
         val accessed = resolve(attr = EkimemoAttr.HEAT, accessed = true)
         assertEquals(1.0f, accessed.alpha)
-        assertEquals(2.5f, accessed.strokeWidthPx)
-        assertTrue(accessed.radiusScale > 1.0f)
+        assertEquals(StationPinStyleResolver.COLOR_CENTER_DOT, accessed.centerDotArgb)
+        assertEquals(
+            StationPinStyleResolver.CENTER_DOT_RADIUS_SCALE,
+            accessed.centerDotRadiusScale,
+        )
+        // The dot stays well inside the pin (clear of the outer ring).
+        assertTrue(accessed.centerDotRadiusScale < 0.5f)
 
         val unaccessed = resolve(attr = EkimemoAttr.HEAT, accessed = false)
-        assertEquals(0.4f, unaccessed.alpha)
-        assertEquals(1.2f, unaccessed.strokeWidthPx)
-        assertEquals(1.0f, unaccessed.radiusScale)
+        assertEquals(1.0f, unaccessed.alpha)
+        assertNull(unaccessed.centerDotArgb)
+        assertEquals(0f, unaccessed.centerDotRadiusScale)
+        assertEquals(accessed.fillArgb, unaccessed.fillArgb)
+        assertEquals(accessed.strokeWidthPx, unaccessed.strokeWidthPx)
+        assertEquals(accessed.radiusScale, unaccessed.radiusScale)
+
+        // Every attribute (incl. unknown/unimported) is opaque either way.
+        for (attr in listOf(EkimemoAttr.ECO, EkimemoAttr.HEAT, EkimemoAttr.COOL, EkimemoAttr.UNKNOWN, null)) {
+            assertEquals(1.0f, resolve(attr = attr, accessed = true).alpha)
+            assertEquals(1.0f, resolve(attr = attr, accessed = false).alpha)
+        }
     }
 
     @Test
@@ -157,15 +176,25 @@ class UxModelTest {
         val unaccessed = resolve(accessed = false, outlineEnabled = false)
         assertEquals(1.0f, accessed.alpha)
         assertEquals(1.0f, unaccessed.alpha)
+        assertNull(accessed.centerDotArgb)
+        assertNull(unaccessed.centerDotArgb)
         assertEquals(accessed.strokeWidthPx, unaccessed.strokeWidthPx)
         assertEquals(accessed.radiusScale, unaccessed.radiusScale)
     }
 
     @Test
     fun attrModeDesignatedIsRedRingKeepingAttrFill() {
+        // Ring (designated) and centre dot (accessed) coexist without
+        // interfering: ring outside the pin, dot inside it.
         val style = resolve(attr = EkimemoAttr.COOL, accessed = true, designated = true)
         assertEquals(0xFF1E88E5L, style.fillArgb)
         assertEquals(0xFFD32F2FL, style.ringArgb)
+        assertEquals(StationPinStyleResolver.COLOR_CENTER_DOT, style.centerDotArgb)
+
+        val unaccessedDesignated = resolve(attr = EkimemoAttr.COOL, designated = true)
+        assertEquals(0xFFD32F2FL, unaccessedDesignated.ringArgb)
+        assertNull(unaccessedDesignated.centerDotArgb)
+        assertEquals(1.0f, unaccessedDesignated.alpha)
     }
 
     @Test
@@ -175,12 +204,31 @@ class UxModelTest {
             assertEquals(0xFFFF6F00L, nearest.fillArgb)
             assertEquals(1.0f, nearest.alpha)
             assertNull(nearest.ringArgb)
+            // In attribute mode the accessed centre dot survives the
+            // nearest/selected fill override; in access-state mode there
+            // is no dot to begin with.
+            if (mode == StationPinColorMode.EKIMEMO_ATTR) {
+                assertEquals(StationPinStyleResolver.COLOR_CENTER_DOT, nearest.centerDotArgb)
+            } else {
+                assertNull(nearest.centerDotArgb)
+            }
 
             val selected = resolve(
                 mode, accessed = false, designated = true, nearest = true, selected = true,
             )
             assertEquals(0xFF00ACC1L, selected.fillArgb)
             assertTrue(selected.radiusScale > nearest.radiusScale)
+            assertNull(selected.centerDotArgb)
+
+            val selectedAccessed = resolve(mode, accessed = true, selected = true)
+            if (mode == StationPinColorMode.EKIMEMO_ATTR) {
+                assertEquals(
+                    StationPinStyleResolver.COLOR_CENTER_DOT,
+                    selectedAccessed.centerDotArgb,
+                )
+            } else {
+                assertNull(selectedAccessed.centerDotArgb)
+            }
         }
     }
 
@@ -189,6 +237,8 @@ class UxModelTest {
         val deleted = resolve(accessed = true, designated = true, deleted = true)
         assertEquals(0xFF757575L, deleted.fillArgb)
         assertTrue(deleted.radiusScale < 1.0f)
+        // Archived/extra pins never get the accessed centre dot.
+        assertNull(deleted.centerDotArgb)
         // Selected still wins over deleted so a tapped archived station
         // is visibly highlighted.
         val selectedDeleted = resolve(deleted = true, selected = true)

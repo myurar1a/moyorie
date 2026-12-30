@@ -19,8 +19,8 @@ class CoreModelTest {
         assertFalse(settings.showRadarCircles)
         assertEquals(500, settings.distanceCircleIntervalMeters)
         assertEquals(3, settings.distanceCircleCount)
-        assertEquals("https://tiles.openfreemap.org/styles/dark", settings.darkStyleUrl)
-        assertEquals("https://tiles.openfreemap.org/styles/dark", AppSettings.DEFAULT_DARK_STYLE_URL)
+        assertEquals("https://tiles.openfreemap.org/styles/fiord", settings.darkStyleUrl)
+        assertEquals("https://tiles.openfreemap.org/styles/fiord", AppSettings.DEFAULT_DARK_STYLE_URL)
         assertTrue(settings.ttsAlwaysReadTargetAlert)
         assertEquals(TtsTargetFilter.ALL, settings.ttsTargetFilter)
 

@@ -258,8 +258,15 @@ class MainActivity : ComponentActivity() {
                 val currentRoute = navBackStack?.destination?.route
                 val isExploreFullscreen = fullscreenState.effective &&
                     currentRoute == TopTab.HOME.route
-                LaunchedEffect(isExploreFullscreen) {
-                    appDisplayStateHolder.setFullscreen(isExploreFullscreen)
+                // Banner suppression: foreground + (fullscreen or explore
+                // tab). Records/settings keep showing the banner. Writing
+                // both fields atomically also dismisses a banner that is
+                // already visible when suppression turns on.
+                LaunchedEffect(isExploreFullscreen, currentRoute) {
+                    appDisplayStateHolder.update(
+                        isFullscreen = isExploreFullscreen,
+                        isExploreTabVisible = currentRoute == TopTab.HOME.route,
+                    )
                 }
                 BackHandler(enabled = isExploreFullscreen) {
                     applyFullscreenState(fullscreenState.exitRequested())
@@ -400,6 +407,11 @@ class MainActivity : ComponentActivity() {
                                 onToggleTarget = homeVm::toggleTargetStation,
                                 onSearchQueryChanged = homeVm::updateSearchQuery,
                                 isFullscreen = isExploreFullscreen,
+                                isManualFullscreen = fullscreenState.manual &&
+                                    currentRoute == TopTab.HOME.route,
+                                isAutoOnlyFullscreen = fullscreenState.isAutoOnly &&
+                                    currentRoute == TopTab.HOME.route,
+                                inMultiWindow = inMultiWindowMode,
                                 onEnterFullscreen = {
                                     applyFullscreenState(fullscreenState.enterManual())
                                 },
@@ -511,7 +523,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onTestVibration = { pattern -> vibrationController.playTest(pattern) },
+                                onTestVibration = { pattern, count -> vibrationController.playTest(pattern, count) },
                                 onRefetchStationDataForAttr = settingsVm::forceRebuildStationDb,
                                 onReopenOnboarding = { showOnboarding = true },
                                 onDismissDbMessage = settingsVm::clearDbMessage,

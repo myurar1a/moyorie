@@ -8,6 +8,10 @@ package io.github.myurar1a.moyorie.core.model
  * [radiusScale] multiplies the renderer's base pin radius.
  * [ringArgb] is an outer ring drawn around the pin (designated station in
  * attribute mode), or null when no ring is needed.
+ * [centerDotArgb] is a small dot drawn at the pin centre (accessed station
+ * in attribute mode), or null when no dot is needed; its radius is
+ * [centerDotRadiusScale] times the pin radius. The dot sits well inside
+ * the pin, so it never collides with the designated ring outside it.
  */
 data class StationPinStyle(
     val fillArgb: Long,
@@ -16,6 +20,8 @@ data class StationPinStyle(
     val strokeWidthPx: Float,
     val radiusScale: Float,
     val ringArgb: Long?,
+    val centerDotArgb: Long? = null,
+    val centerDotRadiusScale: Float = 0f,
 )
 
 /**
@@ -25,8 +31,18 @@ data class StationPinStyle(
  *
  * Priority (highest first): selected > nearest > deleted > designated /
  * mode encoding. Nearest (orange) and selected (cyan) always override the
- * mode encoding so the "where am I / what did I tap" signal never gets
- * lost in attribute colors.
+ * mode fill so the "where am I / what did I tap" signal never gets lost
+ * in attribute colors.
+ *
+ * Attribute mode encoding: the fill is always fully opaque (no
+ * accessed/unaccessed alpha difference, which washed the attribute
+ * colours out); an accessed station is marked by a white centre dot
+ * instead, and a designated station by the outer red ring. Both marks
+ * can coexist. [resolve]'s `outlineEnabled` gates the access-state mark
+ * (the centre dot): with it off, accessed and unaccessed pins are
+ * identical. The centre dot also survives the nearest/selected fill
+ * override in attribute mode, so "already accessed" stays visible on
+ * the highlighted pin; deleted (archived/extra) pins never get one.
  */
 object StationPinStyleResolver {
 
@@ -46,6 +62,12 @@ object StationPinStyleResolver {
 
     const val COLOR_STROKE: Long = 0xFFFFFFFF
 
+    /** White centre dot marking an accessed station in attribute mode. */
+    const val COLOR_CENTER_DOT: Long = 0xFFFFFFFF
+
+    /** Centre-dot radius as a fraction of the pin radius. */
+    const val CENTER_DOT_RADIUS_SCALE: Float = 0.42f
+
     fun resolve(
         mode: StationPinColorMode,
         attr: EkimemoAttr?,
@@ -56,11 +78,25 @@ object StationPinStyleResolver {
         deleted: Boolean,
         outlineEnabled: Boolean,
     ): StationPinStyle {
+        // Accessed mark for attribute mode; kept even when the
+        // nearest/selected fill overrides the attribute colour.
+        val centerDot = if (
+            mode == StationPinColorMode.EKIMEMO_ATTR && outlineEnabled && accessed && !deleted
+        ) {
+            COLOR_CENTER_DOT
+        } else {
+            null
+        }
+        val centerDotScale = if (centerDot != null) CENTER_DOT_RADIUS_SCALE else 0f
         if (selected) {
-            return StationPinStyle(COLOR_SELECTED, 1.0f, COLOR_STROKE, 2.5f, 1.5f, null)
+            return StationPinStyle(
+                COLOR_SELECTED, 1.0f, COLOR_STROKE, 2.5f, 1.5f, null, centerDot, centerDotScale,
+            )
         }
         if (nearest) {
-            return StationPinStyle(COLOR_NEAREST, 1.0f, COLOR_STROKE, 2.5f, 1.3f, null)
+            return StationPinStyle(
+                COLOR_NEAREST, 1.0f, COLOR_STROKE, 2.5f, 1.3f, null, centerDot, centerDotScale,
+            )
         }
         if (deleted) {
             // Archived / extra closed station: gray and small.
@@ -85,17 +121,14 @@ object StationPinStyleResolver {
                 }
                 // Designated is an outer red ring here so the attribute
                 // fill stays visible (heat red vs designated red would
-                // otherwise be indistinguishable).
+                // otherwise be indistinguishable). The fill is always
+                // opaque with a uniform outline/radius; accessed is the
+                // white centre dot (gated by outlineEnabled), which sits
+                // inside the pin and cannot collide with the ring.
                 val ring = if (designated) COLOR_DESIGNATED else null
-                if (!outlineEnabled) {
-                    // No access-state encoding at all: uniform alpha,
-                    // normal outline and radius.
-                    StationPinStyle(fill, 1.0f, COLOR_STROKE, 1.5f, 1.0f, ring)
-                } else if (accessed) {
-                    StationPinStyle(fill, 1.0f, COLOR_STROKE, 2.5f, 1.15f, ring)
-                } else {
-                    StationPinStyle(fill, 0.4f, COLOR_STROKE, 1.2f, 1.0f, ring)
-                }
+                StationPinStyle(
+                    fill, 1.0f, COLOR_STROKE, 1.5f, 1.0f, ring, centerDot, centerDotScale,
+                )
             }
         }
     }

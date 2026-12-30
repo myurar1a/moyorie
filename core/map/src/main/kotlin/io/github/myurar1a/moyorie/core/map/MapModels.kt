@@ -64,7 +64,7 @@ data class MapStationPin(
     /**
      * Access/designated state kept separately from [kind]: [kind] collapses
      * them (TARGET wins over ACCESSED), but attribute-mode colouring needs
-     * both (fill = attribute, alpha/outline = accessed, ring = designated).
+     * both (fill = attribute, centre dot = accessed, ring = designated).
      */
     val isAccessed: Boolean = false,
     val isDesignated: Boolean = false,
@@ -78,7 +78,10 @@ data class MapLineSegment(
     val encodedCoords: String,
     val colorHex: String?,
     val isExtra: Boolean,
-    /** JR lines render as the black/white railway map symbol, Shinkansen green. */
+    /**
+     * JR and Shinkansen render as the same outline + white band + dashes
+     * railway symbol, differing only in dash colour (black / green).
+     */
     val lineKind: LineKind = LineKind.OTHER,
 )
 
@@ -126,7 +129,9 @@ data class MapOverlayPayload(
 ) {
     companion object {
         const val DEFAULT_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/styles/liberty"
-        const val DEFAULT_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/dark"
+
+        /** Fallback dark style (Fiord), used when a custom style fails to load. */
+        const val DEFAULT_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/fiord"
         const val FALLBACK_LINE_LIGHT = "#546E7A"
         const val FALLBACK_LINE_DARK = "#90A4AE"
     }

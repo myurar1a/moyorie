@@ -66,6 +66,9 @@ enum class VibrationPattern {
     DOUBLE,
     LONG,
     TRIPLE,
+
+    /** Short pulse repeated [AppSettings.vibrationRepeatCount] times. */
+    REPEAT,
 }
 
 /** How station pin fill colors are chosen on the map. */
@@ -113,7 +116,7 @@ enum class AccessSource(val code: Int) {
 data class AppSettings(
     // Location & recording
     val minIntervalMs: Long = 3_000L,
-    val minDistanceMeters: Float = 10f,
+    val minDistanceMeters: Float = 0f,
     val autoFillEnabled: Boolean = true,
     val autoFillAllowWarp: Boolean = true,
     val autoFillMaxAccuracyMeters: Float = 100f,
@@ -152,7 +155,9 @@ data class AppSettings(
     val ttsPreferKana: Boolean = true,
     val ttsSpeechRate: Float = 1.0f,
     val bannerOverlayEnabled: Boolean = true,
-    val bannerDurationSec: Int = 4,
+    val bannerDurationSec: Int = 5,
+    /** Banner background "#RRGGBB"; null = theme default surface. */
+    val bannerBackgroundColorHex: String? = null,
     val miniHudEnabled: Boolean = false,
     val miniHudAlpha: Float = 0.85f,
     val miniHudTapAction: MiniHudTapAction = MiniHudTapAction.OPEN_APP,
@@ -168,6 +173,8 @@ data class AppSettings(
     val reNotifyRandomMaxMinutes: Int = 8,
     val reNotifyWithBannerAndTts: Boolean = false,
     val vibrationPattern: VibrationPattern = VibrationPattern.DOUBLE,
+    /** Pulse count for [VibrationPattern.REPEAT] (2..5). */
+    val vibrationRepeatCount: Int = 2,
     val stationPinColorMode: StationPinColorMode = StationPinColorMode.EKIMEMO_ATTR,
     val stationPinAttrAccessOutlineEnabled: Boolean = true,
     val voronoiAccessedFillEnabled: Boolean = false,
@@ -192,7 +199,7 @@ data class AppSettings(
         const val MIN_INTERVAL_FLOOR_MS = 200L
         const val MIN_INTERVAL_CEIL_MS = 300_000L
         const val DEFAULT_LIGHT_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
-        const val DEFAULT_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
+        const val DEFAULT_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/fiord"
         const val LEGACY_BUGGY_DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/positron"
         const val DEFAULT_LINE_COLOR_LIGHT = "#546E7A"
         const val DEFAULT_LINE_COLOR_DARK = "#90A4AE"
@@ -222,3 +229,44 @@ data class DeviceLocalState(
     val stationDbExtraEtag: String? = null,
     val stationDbExtraEtagVersionTag: String? = null,
 )
+
+/**
+ * Pure banner background/text color decision, shared by the settings
+ * preview (core:ui) and the overlay banner (feature:tracking), which
+ * cannot depend on each other. Colors are 0xAARRGGBB in a [Long].
+ */
+object BannerColorPolicy {
+    const val TEXT_ON_DARK_ARGB: Long = 0xFFFFFFFFL
+    const val TEXT_ON_LIGHT_ARGB: Long = 0xFF000000L
+
+    /**
+     * Picks white or black text for [backgroundArgb], whichever has the
+     * higher WCAG contrast ratio against the background.
+     */
+    fun textColorArgbForBackground(backgroundArgb: Long): Long {
+        val luminance = relativeLuminance(backgroundArgb)
+        val contrastWithWhite = 1.05 / (luminance + 0.05)
+        val contrastWithBlack = (luminance + 0.05) / 0.05
+        return if (contrastWithWhite >= contrastWithBlack) {
+            TEXT_ON_DARK_ARGB
+        } else {
+            TEXT_ON_LIGHT_ARGB
+        }
+    }
+
+    /** WCAG relative luminance (0.0 black .. 1.0 white); alpha ignored. */
+    fun relativeLuminance(argb: Long): Double {
+        fun linear(channel: Long): Double {
+            val srgb = channel / 255.0
+            return if (srgb <= 0.03928) {
+                srgb / 12.92
+            } else {
+                Math.pow((srgb + 0.055) / 1.055, 2.4)
+            }
+        }
+        val r = linear((argb shr 16) and 0xFF)
+        val g = linear((argb shr 8) and 0xFF)
+        val b = linear(argb and 0xFF)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+}
