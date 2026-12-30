@@ -48,13 +48,48 @@ class FullscreenAndDrawerLogicTest {
     }
 
     @Test
-    fun manualSurvivesMultiWindowExitButNotTabLeave() {
+    fun manualSurvivesMultiWindowExitAndTabSwitches() {
+        // Fullscreen continues across tabs (round 3): nothing in the
+        // state machine clears it on a tab switch.
         var state = FullscreenState.initial(inMultiWindow = true, autoSetting = true)
             .enterManual()
         state = state.onMultiWindowChanged(false)
         assertTrue(state.effective)
-        state = state.onLeaveExploreTab()
-        assertFalse(state.effective)
+    }
+
+    @Test
+    fun reconciledEnvironmentChangeResetsSuppression() {
+        // Regression: the caller rebuilds the state from a flag snapshot
+        // each composition. Feeding the current environment to
+        // onMultiWindowChanged() was a no-op, so suppression never reset
+        // and re-entering a split did not auto-enter fullscreen.
+        val suppressed = FullscreenState(manual = false, autoSuppressed = true)
+        val split = FullscreenEnvironment(inMultiWindow = true, autoSetting = true)
+        val full = FullscreenEnvironment(inMultiWindow = false, autoSetting = true)
+
+        // Same environment as last composition: suppression kept.
+        assertTrue(suppressed.reconciled(split, split).autoSuppressed)
+        assertFalse(suppressed.reconciled(split, split).effective)
+        // Leaving the split resets it...
+        val left = suppressed.reconciled(split, full)
+        assertFalse(left.autoSuppressed)
+        assertFalse(left.effective)
+        // ...so re-entering auto-enters again.
+        val reentered = FullscreenState(
+            manual = left.manual,
+            autoSuppressed = left.autoSuppressed,
+        ).reconciled(full, split)
+        assertTrue(reentered.effective)
+        assertTrue(reentered.isAutoOnly)
+        // First composition (no previous environment) keeps the flags.
+        assertTrue(suppressed.reconciled(null, split).autoSuppressed)
+        // Toggling the auto setting also resets suppression.
+        val autoOff = FullscreenEnvironment(inMultiWindow = true, autoSetting = false)
+        assertFalse(suppressed.reconciled(split, autoOff).autoSuppressed)
+        // Manual fullscreen is preserved across reconciliation.
+        val manual = FullscreenState(manual = true, autoSuppressed = true)
+        assertTrue(manual.reconciled(split, full).manual)
+        assertTrue(manual.reconciled(split, full).effective)
     }
 
     @Test

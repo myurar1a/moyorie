@@ -1,5 +1,6 @@
 package io.github.myurar1a.moyorie.core.map
 
+import io.github.myurar1a.moyorie.core.model.NewStationState
 import io.github.myurar1a.moyorie.core.model.BoundingBox
 import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.GeoPoint
@@ -68,6 +69,8 @@ data class MapStationPin(
      */
     val isAccessed: Boolean = false,
     val isDesignated: Boolean = false,
+    /** Red/yellow/today classification for the centre dot; null = unknown. */
+    val newStationState: NewStationState? = null,
 ) {
     val isDeleted: Boolean
         get() = kind == StationPinKind.ARCHIVED_ACCESSED || kind == StationPinKind.EXTRA_CLOSED
@@ -79,11 +82,18 @@ data class MapLineSegment(
     val colorHex: String?,
     val isExtra: Boolean,
     /**
-     * JR and Shinkansen render as the same outline + white band + dashes
-     * railway symbol, differing only in dash colour (black / green).
+     * JR and Shinkansen render as the same outline + band + dashes railway
+     * symbol; band/dash colours switch by (kind x light/dark), see
+     * MapGeoJsonBuilder.resolveRailColors.
      */
     val lineKind: LineKind = LineKind.OTHER,
 )
+
+/** Which metric a Voronoi diagram was built for (see core/engine VoronoiProjection). */
+enum class VoronoiDiagramKind {
+    GAME_SPEC,
+    REAL_DISTANCE,
+}
 
 data class UserLocationMarker(
     val point: GeoPoint,
@@ -102,7 +112,32 @@ data class MapOverlayPayload(
     val selectedStationId: String? = null,
     val pins: List<MapStationPin> = emptyList(),
     val lineSegments: List<MapLineSegment> = emptyList(),
+    /**
+     * Legacy single-diagram cells (the judgment diagram). Kept for
+     * compatibility: renderers use it only as a fallback for the judgment
+     * side when the corresponding dual field below is empty. New callers
+     * should populate [voronoiGameCells] / [voronoiRealCells] instead and
+     * leave this empty.
+     */
     val voronoiCells: List<VoronoiCell> = emptyList(),
+    /** Game-spec (raw lat/lng Euclidean) Voronoi cells. */
+    val voronoiGameCells: List<VoronoiCell> = emptyList(),
+    /** Real-distance (cos-corrected) Voronoi cells. */
+    val voronoiRealCells: List<VoronoiCell> = emptyList(),
+    /** Boundary display toggles, mirroring the AppSettings of the same name. */
+    val voronoiShowGameSpec: Boolean = true,
+    val voronoiShowRealDistance: Boolean = false,
+    /** Normal boundary colours "#RRGGBB" per diagram. */
+    val voronoiGameColorHex: String = "#1E88E5",
+    val voronoiRealColorHex: String = "#607D8B",
+    /**
+     * Which diagram is the judgment diagram for the current distance mode
+     * (game-spec mode -> [VoronoiDiagramKind.GAME_SPEC], precise mode ->
+     * [VoronoiDiagramKind.REAL_DISTANCE]). Nearest/selected emphasis and
+     * the accessed fill apply to this side only; the other side is plain
+     * boundary lines in its configured colour.
+     */
+    val voronoiJudgmentKind: VoronoiDiagramKind = VoronoiDiagramKind.GAME_SPEC,
     val trackPoints: List<GeoPoint> = emptyList(),
     val showLinePolylines: Boolean = true,
     /** Voronoi boundary lines. Cells are also generated when only the accessed fill is on. */
@@ -127,6 +162,25 @@ data class MapOverlayPayload(
      */
     val accessedStationIds: Set<String> = emptySet(),
 ) {
+    /** Game cells, falling back to legacy [voronoiCells] on the judgment side. */
+    val effectiveGameVoronoiCells: List<VoronoiCell>
+        get() = voronoiGameCells.ifEmpty {
+            if (voronoiJudgmentKind == VoronoiDiagramKind.GAME_SPEC) voronoiCells else emptyList()
+        }
+
+    /** Real-distance cells, falling back to legacy [voronoiCells] on the judgment side. */
+    val effectiveRealVoronoiCells: List<VoronoiCell>
+        get() = voronoiRealCells.ifEmpty {
+            if (voronoiJudgmentKind == VoronoiDiagramKind.REAL_DISTANCE) voronoiCells else emptyList()
+        }
+
+    /** Cells of the judgment diagram (emphasis / accessed fill / tap target). */
+    val judgmentVoronoiCells: List<VoronoiCell>
+        get() = when (voronoiJudgmentKind) {
+            VoronoiDiagramKind.GAME_SPEC -> effectiveGameVoronoiCells
+            VoronoiDiagramKind.REAL_DISTANCE -> effectiveRealVoronoiCells
+        }
+
     companion object {
         const val DEFAULT_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/styles/liberty"
 
@@ -170,6 +224,7 @@ fun Station.toMapPin(
     isSelected: Boolean = false,
     isAccessed: Boolean = kind == StationPinKind.ACCESSED,
     isDesignated: Boolean = kind == StationPinKind.TARGET,
+    newStationState: NewStationState? = null,
 ): MapStationPin = MapStationPin(
     stationId = stationId,
     name = name,
@@ -182,4 +237,5 @@ fun Station.toMapPin(
     ekimemoAttr = ekimemoAttr,
     isAccessed = isAccessed,
     isDesignated = isDesignated,
+    newStationState = newStationState,
 )

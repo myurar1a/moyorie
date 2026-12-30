@@ -5,6 +5,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import io.github.myurar1a.moyorie.core.model.DistanceMode
+import io.github.myurar1a.moyorie.core.model.VibrationEvent
+import io.github.myurar1a.moyorie.core.model.VibrationPattern
+import io.github.myurar1a.moyorie.core.model.VibrationSpec
 import org.junit.Test
 
 class SettingsRulesTest {
@@ -88,5 +92,59 @@ class SettingsRulesTest {
 
         val extraCredits = SettingsRules.buildLicenseCreditsText(includesExtra = true)
         assertTrue(extraCredits.contains("wikipedia - 日本の廃止鉄道路線"))
+    }
+
+    @Test
+    fun vibrationSpecSummaryText() {
+        assertEquals("なし", VibrationSpecText.summary(VibrationSpec(VibrationPattern.NONE)))
+        assertEquals("2連", VibrationSpecText.summary(VibrationSpec(VibrationPattern.DOUBLE)))
+        assertEquals(
+            "長い・×2回・間隔500ms・速度75%",
+            VibrationSpecText.summary(
+                VibrationSpec(VibrationPattern.LONG, repeatCount = 2, repeatGapMs = 500, timeScalePercent = 75),
+            ),
+        )
+        assertEquals("指定駅接近", VibrationSpecText.eventName(VibrationEvent.TARGET_APPROACH))
+        assertEquals("再通知", VibrationSpecText.eventName(VibrationEvent.RE_NOTIFY))
+    }
+
+    @Test
+    fun vibrationEventOverrideInheritance() {
+        val common = VibrationSpec(VibrationPattern.SHORT)
+        val base = AppSettings(vibrationCommon = common)
+        // No override = inherit common.
+        assertNull(base.eventOverride(VibrationEvent.RED_NEW))
+        assertEquals(common, base.vibrationSpecFor(VibrationEvent.RED_NEW))
+
+        val custom = VibrationSpec(VibrationPattern.TRIPLE, repeatCount = 3)
+        val withOverride = base.withEventOverride(VibrationEvent.RED_NEW, custom)
+        assertEquals(custom, withOverride.eventOverride(VibrationEvent.RED_NEW))
+        assertEquals(custom, withOverride.vibrationSpecFor(VibrationEvent.RED_NEW))
+        // Other events still inherit.
+        assertEquals(common, withOverride.vibrationSpecFor(VibrationEvent.RE_NOTIFY))
+        // Clearing the override returns to inheritance.
+        val cleared = withOverride.withEventOverride(VibrationEvent.RED_NEW, null)
+        assertNull(cleared.eventOverride(VibrationEvent.RED_NEW))
+    }
+
+    @Test
+    fun overlaySummaryExcludesMiniHud() {
+        val summary = SettingsDescriptions.summaryOverlay(
+            AppSettings(bannerOverlayEnabled = true, miniHudEnabled = true),
+        )
+        assertEquals("バナーON", summary)
+        assertFalse(summary.contains("HUD"))
+    }
+
+    @Test
+    fun legacyDistanceModeReadsAsGameSpec() {
+        assertEquals(
+            DistanceMode.EKIMEMO_GAME,
+            DistanceMode.SIMPLE_APPROX.effective,
+        )
+        assertEquals(
+            DistanceMode.GEODESIC_VINCENTY,
+            DistanceMode.GEODESIC_VINCENTY.effective,
+        )
     }
 }

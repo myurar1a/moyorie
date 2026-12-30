@@ -3,86 +3,15 @@ package io.github.myurar1a.moyorie.feature.tracking
 import io.github.myurar1a.moyorie.core.location.LocationFix
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.BannerColorPolicy
-import io.github.myurar1a.moyorie.core.model.VibrationPattern
-import org.junit.Assert.assertArrayEquals
+import io.github.myurar1a.moyorie.core.model.NewStationState
+import io.github.myurar1a.moyorie.feature.tracking.overlay.BannerLayoutPolicy
+import io.github.myurar1a.moyorie.feature.tracking.overlay.MINI_HUD_AVAILABLE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotificationPolicyTest {
-
-    @Test
-    fun vibrationFiresOnNotificationUnlessNoneOrSuppressed() {
-        // Default pattern vibrates on a notification.
-        assertTrue(
-            VibrationPolicy.shouldVibrate(
-                VibrationPattern.DOUBLE,
-                isSuppressedByForegroundApp = false,
-            ),
-        )
-        // Target-app suppression silences vibration with sound/TTS.
-        assertFalse(
-            VibrationPolicy.shouldVibrate(
-                VibrationPattern.DOUBLE,
-                isSuppressedByForegroundApp = true,
-            ),
-        )
-        // NONE never vibrates. Notification permission is not an input:
-        // vibration plays even when notifications cannot be posted.
-        assertFalse(
-            VibrationPolicy.shouldVibrate(
-                VibrationPattern.NONE,
-                isSuppressedByForegroundApp = false,
-            ),
-        )
-        for (pattern in VibrationPattern.entries) {
-            if (pattern == VibrationPattern.NONE) continue
-            assertTrue(
-                VibrationPolicy.shouldVibrate(pattern, isSuppressedByForegroundApp = false),
-            )
-        }
-    }
-
-    @Test
-    fun vibrationTestPlaybackIgnoresSuppressionButNotNone() {
-        assertTrue(
-            VibrationPolicy.shouldVibrate(
-                VibrationPattern.DOUBLE,
-                isSuppressedByForegroundApp = true,
-                isTestPlayback = true,
-            ),
-        )
-        assertFalse(
-            VibrationPolicy.shouldVibrate(
-                VibrationPattern.NONE,
-                isSuppressedByForegroundApp = false,
-                isTestPlayback = true,
-            ),
-        )
-    }
-
-    @Test
-    fun vibrationWaveformsMatchPatterns() {
-        assertNull(VibrationPolicy.waveformTimings(VibrationPattern.NONE))
-        assertArrayEquals(
-            longArrayOf(0L, 80L),
-            VibrationPolicy.waveformTimings(VibrationPattern.SHORT),
-        )
-        assertArrayEquals(
-            longArrayOf(0L, 80L, 120L, 80L),
-            VibrationPolicy.waveformTimings(VibrationPattern.DOUBLE),
-        )
-        assertArrayEquals(
-            longArrayOf(0L, 400L),
-            VibrationPolicy.waveformTimings(VibrationPattern.LONG),
-        )
-        assertArrayEquals(
-            longArrayOf(0L, 60L, 100L, 60L, 100L, 60L),
-            VibrationPolicy.waveformTimings(VibrationPattern.TRIPLE),
-        )
-    }
 
     @Test
     fun bannerSuppressedOnlyWhenForegroundAndFullscreen() {
@@ -165,32 +94,6 @@ class NotificationPolicyTest {
     }
 
     @Test
-    fun vibrationRepeatWaveformRepeatsShortPulse() {
-        assertArrayEquals(
-            longArrayOf(0L, 80L, 120L, 80L),
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 2),
-        )
-        assertArrayEquals(
-            longArrayOf(0L, 80L, 120L, 80L, 120L, 80L, 120L, 80L, 120L, 80L),
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 5),
-        )
-        // Count is clamped to 2..5.
-        assertArrayEquals(
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 2),
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 1),
-        )
-        assertArrayEquals(
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 5),
-            VibrationPolicy.waveformTimings(VibrationPattern.REPEAT, repeatCount = 9),
-        )
-        // Existing patterns ignore the repeat count.
-        assertArrayEquals(
-            longArrayOf(0L, 80L, 120L, 80L),
-            VibrationPolicy.waveformTimings(VibrationPattern.DOUBLE, repeatCount = 5),
-        )
-    }
-
-    @Test
     fun bannerTextColorFollowsBackgroundContrast() {
         assertEquals(
             BannerColorPolicy.TEXT_ON_LIGHT_ARGB,
@@ -220,5 +123,62 @@ class NotificationPolicyTest {
         assertFalse(BannerSuppressionPolicy.shouldSuppressBanner(false, true, true))
         // Foreground + fullscreen: still suppressed (previous rule).
         assertTrue(BannerSuppressionPolicy.shouldSuppressBanner(true, true, false))
+    }
+
+    @Test
+    fun stationBadgeAndChannelFollowNewStationState() {
+        assertEquals("赤新", TrackingNotifications.badgeLabel(false, NewStationState.RED_CANDIDATE))
+        assertEquals("黄新", TrackingNotifications.badgeLabel(true, NewStationState.YELLOW_CANDIDATE))
+        assertEquals("今日新", TrackingNotifications.badgeLabel(true, NewStationState.TODAY_CANDIDATE))
+        assertEquals("済", TrackingNotifications.badgeLabel(true, NewStationState.ACCESSED_TODAY))
+        assertEquals("済", TrackingNotifications.badgeLabel(true, NewStationState.ACCESSED_UNKNOWN_DATE))
+        assertEquals("未アクセス", TrackingNotifications.badgeLabel(false, null))
+
+        // Candidates always alert on the unaccessed channel, even when
+        // just auto-recorded (isAccessed=true) with distinct notifications.
+        for (state in listOf(
+            NewStationState.RED_CANDIDATE,
+            NewStationState.YELLOW_CANDIDATE,
+            NewStationState.TODAY_CANDIDATE,
+        )) {
+            assertEquals(
+                TrackingNotifications.CHANNEL_UNACCESSED,
+                TrackingNotifications.stationChannelId(true, true, state),
+            )
+        }
+        assertEquals(
+            TrackingNotifications.CHANNEL_ACCESSED,
+            TrackingNotifications.stationChannelId(true, true, NewStationState.ACCESSED_TODAY),
+        )
+        assertEquals(
+            TrackingNotifications.CHANNEL_UNACCESSED,
+            TrackingNotifications.stationChannelId(true, false, NewStationState.ACCESSED_TODAY),
+        )
+        assertEquals(
+            TrackingNotifications.CHANNEL_UNACCESSED,
+            TrackingNotifications.stationChannelId(false, true, null),
+        )
+    }
+
+    @Test
+    fun bannerWidthAndAlphaClampToSettingRanges() {
+        assertEquals(1080, BannerLayoutPolicy.widthPx(1080, 100))
+        assertEquals(540, BannerLayoutPolicy.widthPx(1080, 50))
+        assertEquals(810, BannerLayoutPolicy.widthPx(1080, 75))
+        // Out-of-range restored values clamp to 50..100 / 20..100.
+        assertEquals(540, BannerLayoutPolicy.widthPx(1080, 10))
+        assertEquals(1080, BannerLayoutPolicy.widthPx(1080, 200))
+        assertEquals(1f, BannerLayoutPolicy.backgroundAlpha(100), 0f)
+        assertEquals(0.5f, BannerLayoutPolicy.backgroundAlpha(50), 0f)
+        assertEquals(0.2f, BannerLayoutPolicy.backgroundAlpha(0), 0f)
+        assertEquals(1f, BannerLayoutPolicy.backgroundAlpha(500), 0f)
+    }
+
+    @Test
+    fun miniHudIsUnavailableRegardlessOfSavedSetting() {
+        // Display gate only: the saved miniHudEnabled value is preserved,
+        // but syncMiniHud must not show while this is false.
+        assertFalse(MINI_HUD_AVAILABLE)
+        assertTrue(AppSettings(miniHudEnabled = true).miniHudEnabled)
     }
 }

@@ -3,10 +3,13 @@ package io.github.myurar1a.moyorie.core.database.backup
 import androidx.room.withTransaction
 import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
 import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
+import io.github.myurar1a.moyorie.core.database.user.StationAccessMonthEntity
 import io.github.myurar1a.moyorie.core.database.user.TargetStationEntity
 import io.github.myurar1a.moyorie.core.database.user.UserDatabase
+import io.github.myurar1a.moyorie.core.database.user.inferredAccessMonths
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.AppSettings
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -27,6 +30,20 @@ data class BackupAccessDto(
     @SerialName("line_name_snapshot") val lineNameSnapshot: String,
     @SerialName("lat_snapshot") val latSnapshot: Double,
     @SerialName("lng_snapshot") val lngSnapshot: Double,
+)
+
+/**
+ * One `station_access_months` row. Added within schema v1: older apps
+ * ignore the unknown `access_months` key, and backups without it restore
+ * with month rows inferred from each access's first/last timestamps.
+ */
+@Serializable
+data class BackupAccessMonthDto(
+    @SerialName("station_id") val stationId: String,
+    @SerialName("year_month") val yearMonth: String,
+    @SerialName("first_accessed_at") val firstAccessedAt: Long,
+    @SerialName("access_count") val accessCount: Int,
+    @SerialName("is_inferred") val isInferred: Boolean = false,
 )
 
 @Serializable
@@ -53,6 +70,7 @@ data class MoyorieBackupV1(
     val settings: AppSettings,
     val accesses: List<BackupAccessDto>,
     val targets: List<BackupTargetDto>,
+    @SerialName("access_months") val accessMonths: List<BackupAccessMonthDto> = emptyList(),
 ) {
     companion object {
         const val FILE_NAME = "moyorie_backup_v1.json"
@@ -73,6 +91,7 @@ class BackupManager(
 
     suspend fun exportJson(stationDbVersion: String, nowMs: Long): String {
         val accesses = userDao.getAllActiveAccesses().map { it.toDto() }
+        val accessMonths = userDao.getAllActiveAccessMonths().map { it.toDto() }
         val targets = userDao.getAllActiveTargets().map { it.toDto() }
         val settings = appSettingsDataStore.get()
         val payload = MoyorieBackupV1(
@@ -81,6 +100,7 @@ class BackupManager(
             settings = settings,
             accesses = accesses,
             targets = targets,
+            accessMonths = accessMonths,
         )
         return json.encodeToString(payload)
     }
@@ -100,7 +120,7 @@ class BackupManager(
         // death between the two steps can still leave new settings with old
         // records; records themselves are never partially restored.)
         val previousSettings = appSettingsDataStore.get()
-        appSettingsDataStore.set(backup.settings)
+        appSettingsDataStore.set(backup.settings.normalized())
         try {
             userDatabase.withTransaction {
                 restoreRecords(backup, mode, nowMs, mergeSumCount)
@@ -124,6 +144,9 @@ class BackupManager(
         }
         for (access in backup.accesses) {
             require(access.stationId.isNotBlank()) { "Blank station_id in backup access" }
+            require(access.firstAccessedAt >= 0L && access.lastAccessedAt >= 0L) {
+                "Negative access timestamp for station ${access.stationId}"
+            }
             require(access.firstAccessedAt <= access.lastAccessedAt) {
                 "first_accessed_at after last_accessed_at for station ${access.stationId}"
             }
@@ -131,6 +154,26 @@ class BackupManager(
                 "Unknown access_source ${access.accessSource} for station ${access.stationId}"
             }
             requireValidCoordinates(access.latSnapshot, access.lngSnapshot, access.stationId)
+        }
+        val accessIds = backup.accesses.map { it.stationId }.toSet()
+        require(
+            backup.accessMonths.map { it.stationId to it.yearMonth }.distinct().size ==
+                backup.accessMonths.size,
+        ) { "Duplicate (station_id, year_month) in backup access_months" }
+        for (month in backup.accessMonths) {
+            require(month.stationId in accessIds) {
+                "access_months station ${month.stationId} has no matching access"
+            }
+            require(month.firstAccessedAt > 0L) {
+                "access_months first_accessed_at must be positive for station ${month.stationId}"
+            }
+            require(NewStationClassifier.yearMonthKey(month.firstAccessedAt) == month.yearMonth) {
+                "access_months year_month ${month.yearMonth} does not match first_accessed_at " +
+                    "for station ${month.stationId}"
+            }
+            require(month.accessCount >= 1) {
+                "access_months access_count must be positive for station ${month.stationId}"
+            }
         }
         for (target in backup.targets) {
             require(target.stationId.isNotBlank()) { "Blank station_id in backup target" }
@@ -163,7 +206,18 @@ class BackupManager(
             userDao.softDeleteAllActiveTargets(nowMs)
         }
 
+        val monthsByStation = backup.accessMonths.groupBy { it.stationId }
         for (access in backup.accesses) {
+            // Months from the backup when present; otherwise (backups made
+            // before access_months existed) inferred from first/last.
+            val months = monthsByStation[access.stationId]
+                ?.map { it.toEntity() }
+                ?: inferredAccessMonths(
+                    stationId = access.stationId,
+                    firstAccessedAt = access.firstAccessedAt,
+                    lastAccessedAt = access.lastAccessedAt,
+                    accessCount = access.accessCount,
+                )
             if (mode == BackupRestoreMode.OVERWRITE) {
                 userDao.putAccess(
                     StationAccessEntity(
@@ -181,6 +235,11 @@ class BackupManager(
                         isDeleted = 0,
                     ),
                 )
+                // All month rows were soft-deleted above; write exactly the
+                // restored set so erased months stay erased.
+                for (month in months) {
+                    userDao.putAccessMonth(month.copy(isDeleted = 0))
+                }
             } else {
                 userDao.upsertAccess(
                     stationId = access.stationId,
@@ -194,11 +253,23 @@ class BackupManager(
                     importedCountOrOne = access.accessCount.coerceAtLeast(1),
                     isMergeImport = true,
                     mergeSumCount = mergeSumCount,
+                    // Month rows are union-merged explicitly below; letting
+                    // upsertAccess write one would record the total access
+                    // count as this month's count.
+                    recordMonth = false,
                 )
-                // Ensure older first_accessed_at from backup is preserved in merge mode.
+                // Ensure the older known first_accessed_at wins in merge
+                // mode; the 0 "unknown date" sentinel never overwrites a
+                // known date, and a known date replaces the sentinel.
                 val current = userDao.getActiveAccess(access.stationId)
-                if (current != null && access.firstAccessedAt < current.firstAccessedAt) {
+                if (current != null && access.firstAccessedAt > 0L &&
+                    (current.firstAccessedAt <= 0L || access.firstAccessedAt < current.firstAccessedAt)
+                ) {
                     userDao.putAccess(current.copy(firstAccessedAt = access.firstAccessedAt, updatedAt = nowMs))
+                }
+                // Union merge: earlier first_accessed_at, larger count.
+                for (month in months) {
+                    userDao.mergeAccessMonth(month)
                 }
             }
         }
@@ -248,6 +319,23 @@ class BackupManager(
         lineNameSnapshot = lineNameSnapshot,
         latSnapshot = latSnapshot,
         lngSnapshot = lngSnapshot,
+    )
+
+    private fun StationAccessMonthEntity.toDto() = BackupAccessMonthDto(
+        stationId = stationId,
+        yearMonth = yearMonth,
+        firstAccessedAt = firstAccessedAt,
+        accessCount = accessCount,
+        isInferred = isInferred == 1,
+    )
+
+    private fun BackupAccessMonthDto.toEntity() = StationAccessMonthEntity(
+        stationId = stationId,
+        yearMonth = yearMonth,
+        firstAccessedAt = firstAccessedAt,
+        accessCount = accessCount.coerceAtLeast(1),
+        isInferred = if (isInferred) 1 else 0,
+        isDeleted = 0,
     )
 
     private fun TargetStationEntity.toDto() = BackupTargetDto(

@@ -52,6 +52,11 @@ object StationSearchNormalizer {
      * 4: Kana contains
      * 5: Line match (`name` / `nameKana` / `nameFormal`)
      * Tie-breaker: `isEkimemoActive` desc, then distanceMeters asc (if position given).
+     * The proximity tie-breaker is a judgment ordering, so it defaults to the
+     * game-spec metric; callers in precise mode should pass
+     * [DistanceCalculators.judgmentForMode] for their mode. The reported
+     * [StationSearchResult.distanceMeters] is that judgment distance, not a
+     * display distance.
      */
     fun search(
         query: String,
@@ -59,7 +64,7 @@ object StationSearchNormalizer {
         stationLinesByStationId: Map<String, List<LineSearchTarget>> = emptyMap(),
         currentLat: Double? = null,
         currentLng: Double? = null,
-        distanceCalculator: DistanceCalculator = SimpleApproxDistanceCalculator,
+        distanceCalculator: DistanceCalculator = EkimemoGameDistanceCalculator,
     ): List<StationSearchResult> {
         val q = normalize(query)
         if (q.isEmpty()) return emptyList()

@@ -10,8 +10,9 @@ package io.github.myurar1a.moyorie.feature.home
  *   sets [autoSuppressed] for the rest of that multi-window session.
  * - [autoSuppressed] resets whenever multi-window is entered or left, and
  *   when the auto setting toggles, so a fresh split session auto-enters.
- * - Leaving the explore tab clears only the manual part; the auto part is
- *   gated by the caller to the explore tab.
+ * - Fullscreen continues across tab switches (UX round 3): leaving the
+ *   explore tab does not clear either part. The caller hides the
+ *   navigation suite and shows the thin bar + overlay menu on every tab.
  * - Nothing here is persisted: process restart starts from [initial].
  */
 data class FullscreenState(
@@ -51,11 +52,40 @@ data class FullscreenState(
             copy(autoSetting = autoSetting, autoSuppressed = false)
         }
 
-    /** Tab switch / navigating to records or settings from the menu. */
-    fun onLeaveExploreTab(): FullscreenState = copy(manual = false)
+    /**
+     * Reconciles this state (rebuilt from a snapshot of the manual /
+     * suppressed flags) with the *current* environment values, given the
+     * environment observed on the previous composition.
+     *
+     * The caller must keep [previous] in saveable state: constructing a
+     * fresh [FullscreenState] with the current environment and then
+     * calling [onMultiWindowChanged] with that same value is a no-op, so
+     * [autoSuppressed] would never reset and re-entering a split would
+     * not auto-enter fullscreen again (the round-3 bug). Any environment
+     * change resets the suppression; an unchanged environment (including
+     * the very first composition, [previous] == null) keeps it.
+     */
+    fun reconciled(
+        previous: FullscreenEnvironment?,
+        current: FullscreenEnvironment,
+    ): FullscreenState = copy(
+        inMultiWindow = current.inMultiWindow,
+        autoSetting = current.autoSetting,
+        autoSuppressed = if (previous == null || previous == current) {
+            autoSuppressed
+        } else {
+            false
+        },
+    )
 
     companion object {
         fun initial(inMultiWindow: Boolean, autoSetting: Boolean): FullscreenState =
             FullscreenState(inMultiWindow = inMultiWindow, autoSetting = autoSetting)
     }
 }
+
+/** Environment inputs to the fullscreen state machine, as last observed. */
+data class FullscreenEnvironment(
+    val inMultiWindow: Boolean,
+    val autoSetting: Boolean,
+)

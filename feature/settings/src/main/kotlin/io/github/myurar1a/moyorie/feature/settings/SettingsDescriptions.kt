@@ -42,7 +42,7 @@ object SettingsDescriptions {
 
     // 3. Nearby & calculation
     const val DISTANCE_MODE =
-        "駅までの距離の計算方法です。精密計算は楕円体モデルで正確ですが、計算量が増えます。"
+        "最寄駅の判定方法です。駅メモ仕様は経緯度そのままで最寄駅を判定します（駅メモ本体と同じ）。距離の表示と半径設定は実距離のままです。精密計算は楕円体モデルによる実距離で判定します。"
     const val NEARBY_LIMIT_TYPE =
         "周辺駅リストに表示する駅の絞り込み方法です。"
     const val NEARBY_COUNT =
@@ -62,7 +62,9 @@ object SettingsDescriptions {
     const val SHOW_LINES =
         "地図上に鉄道路線の線を表示します。"
     const val SHOW_VORONOI =
-        "各駅の担当エリア（ボロノイ境界）を地図上に表示します。"
+        "各駅の担当エリア（ボロノイ境界）を地図上に表示します。駅メモ仕様は駅メモ本体の判定エリアです。"
+    const val VORONOI_DUAL =
+        "実距離のボロノイ境界は、楕円体モデルによる実距離で最も近い駅のエリアです。駅メモ仕様と重ねて表示でき、色はそれぞれ変更できます。"
     const val VORONOI_ACCESSED_FILL =
         "アクセス済み駅の担当エリアを指定色で塗ります。達成状況が一目で分かります。"
     const val DISTANCE_CIRCLES =
@@ -92,9 +94,7 @@ object SettingsDescriptions {
     const val DEFAULT_TARGET_RADIUS =
         "指定駅に近づいたことを知らせる既定の距離です。"
     const val VIBRATION =
-        "最寄駅が変わったときや再通知のときに振動で知らせます。対象アプリ起動中の抑止設定に従います。"
-    const val VIBRATION_REPEAT_COUNT =
-        "「繰り返す」を選んだときの振動回数です。"
+        "指定駅接近・赤新・黄新・今日新・最寄駅変更・再通知のときに振動で知らせます。イベントごとにパターンを設定でき、対象アプリ起動中の抑止設定に従います。"
 
     // 6. TTS
     const val TTS =
@@ -116,11 +116,15 @@ object SettingsDescriptions {
     const val BANNER_DURATION =
         "バナーを表示し続ける時間です。"
     const val BANNER_DETAIL =
-        "表示時間と背景色を設定します。"
+        "表示時間・背景色・不透明度・幅を設定します。"
+    const val BANNER_ALPHA =
+        "バナー背景の不透明度です。文字は透けません。"
+    const val BANNER_WIDTH =
+        "バナーの幅を画面幅に対する割合で設定します。"
     const val BANNER_BACKGROUND =
         "バナーの背景色です。未設定ではテーマの既定色を使い、色を指定すると文字色は白・黒から読みやすい方を自動で選びます。"
     const val MINI_HUD =
-        "小さな常駐ウィンドウで最寄駅を常に表示します。"
+        "小さな常駐ウィンドウで最寄駅を常に表示します。今後のアップデートで対応予定です。"
     const val MINI_HUD_ALPHA =
         "ミニHUDの不透明度です。低いほど透けて見えます。"
     const val MINI_HUD_TAP_ACTION =
@@ -168,26 +172,24 @@ object SettingsDescriptions {
             ReNotifyMode.RANDOM ->
                 "再通知${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分"
         }
-        return "$renotify／バイブ${vibrationLabel(s.vibrationPattern, s.vibrationRepeatCount)}" +
-            "／抑止${onOff(s.suppressWhenTargetAppForeground)}"
+        val vibration = if (s.vibrationEnabled) {
+            "バイブ${VibrationSpecText.summary(s.resolvedVibrationCommon())}"
+        } else {
+            "バイブOFF"
+        }
+        return "$renotify／$vibration／抑止${onOff(s.suppressWhenTargetAppForeground)}"
     }
 
     fun summaryTts(s: AppSettings): String =
         if (s.ttsEnabled) "ON／${"%.1f".format(s.ttsSpeechRate)}倍" else "OFF"
 
     fun summaryOverlay(s: AppSettings): String =
-        "バナー${onOff(s.bannerOverlayEnabled)}／HUD${onOff(s.miniHudEnabled)}"
+        "バナー${onOff(s.bannerOverlayEnabled)}"
 
     fun summaryStationData(versionTag: String?): String = versionTag ?: "読み込み中"
 
-    fun vibrationLabel(pattern: VibrationPattern, repeatCount: Int = 2): String = when (pattern) {
-        VibrationPattern.NONE -> "なし"
-        VibrationPattern.SHORT -> "短い"
-        VibrationPattern.DOUBLE -> "2回"
-        VibrationPattern.LONG -> "長い"
-        VibrationPattern.TRIPLE -> "3回"
-        VibrationPattern.REPEAT -> "${repeatCount.coerceIn(2, 5)}回繰り返す"
-    }
+    fun vibrationLabel(pattern: VibrationPattern, repeatCount: Int = 2): String =
+        VibrationSpecText.patternName(pattern)
 
 
     private fun onOff(value: Boolean): String = if (value) "ON" else "OFF"

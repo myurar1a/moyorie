@@ -16,8 +16,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -34,7 +54,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -50,6 +76,7 @@ import io.github.myurar1a.moyorie.core.database.backup.BackupRestoreMode
 import io.github.myurar1a.moyorie.core.database.backup.MoyorieBackupV1
 import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
+import io.github.myurar1a.moyorie.feature.home.FullscreenEnvironment
 import io.github.myurar1a.moyorie.feature.home.FullscreenState
 import io.github.myurar1a.moyorie.feature.home.HomeScreen
 import io.github.myurar1a.moyorie.feature.home.HomeViewModel
@@ -61,8 +88,8 @@ import io.github.myurar1a.moyorie.feature.tracking.AppDisplayStateHolder
 import io.github.myurar1a.moyorie.feature.tracking.StartTrigger
 import io.github.myurar1a.moyorie.feature.tracking.TrackingForegroundService
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
+import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
 import io.github.myurar1a.moyorie.feature.tracking.TrackingTtsController
-import io.github.myurar1a.moyorie.feature.tracking.VibrationController
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import javax.inject.Inject
@@ -87,9 +114,6 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var appDisplayStateHolder: AppDisplayStateHolder
-
-    @Inject
-    lateinit var vibrationController: VibrationController
 
     /** Multi-window (split / freeform / bubble) state, fed to the fullscreen state machine. */
     private var inMultiWindowMode by mutableStateOf(false)
@@ -219,27 +243,45 @@ class MainActivity : ComponentActivity() {
             // auto entry applies).
             var fullscreenManual by rememberSaveable { mutableStateOf(false) }
             var fullscreenAutoSuppressed by rememberSaveable { mutableStateOf(false) }
-            val fullscreenState = FullscreenState(
-                manual = fullscreenManual,
-                autoSuppressed = fullscreenAutoSuppressed,
+            // Previous environment values, kept across recompositions and
+            // recreation. Rebuilding FullscreenState with the *current*
+            // environment and then feeding that same value to
+            // onMultiWindowChanged() is a no-op, so autoSuppressed never
+            // reset and re-entering a split did not auto-enter fullscreen
+            // again. Reconciling against the previous environment fixes
+            // that: any change resets the suppression synchronously.
+            var prevInMultiWindow by rememberSaveable { mutableStateOf<Boolean?>(null) }
+            var prevAutoSetting by rememberSaveable { mutableStateOf<Boolean?>(null) }
+            val currentEnv = FullscreenEnvironment(
                 inMultiWindow = inMultiWindowMode,
                 autoSetting = settingsState.settings.fullscreenAutoInMultiWindow,
             )
+            val previousEnv = if (prevInMultiWindow != null && prevAutoSetting != null) {
+                FullscreenEnvironment(prevInMultiWindow!!, prevAutoSetting!!)
+            } else {
+                null
+            }
+            val fullscreenState = FullscreenState(
+                manual = fullscreenManual,
+                autoSuppressed = fullscreenAutoSuppressed,
+            ).reconciled(previousEnv, currentEnv)
             fun applyFullscreenState(next: FullscreenState) {
                 fullscreenManual = next.manual
                 fullscreenAutoSuppressed = next.autoSuppressed
             }
-            // Multi-window transitions reset the auto-suppression.
-            LaunchedEffect(inMultiWindowMode) {
-                applyFullscreenState(fullscreenState.onMultiWindowChanged(inMultiWindowMode))
+            // Persist the reconciled suppression and remember the
+            // environment for the next change.
+            LaunchedEffect(currentEnv) {
+                if (previousEnv != null && previousEnv != currentEnv) {
+                    fullscreenAutoSuppressed = false
+                }
+                prevInMultiWindow = currentEnv.inMultiWindow
+                prevAutoSetting = currentEnv.autoSetting
             }
-            LaunchedEffect(settingsState.settings.fullscreenAutoInMultiWindow) {
-                applyFullscreenState(
-                    fullscreenState.onAutoSettingChanged(
-                        settingsState.settings.fullscreenAutoInMultiWindow,
-                    ),
-                )
-            }
+            // Station-search sheet request for the explore tab (fullscreen
+            // menu on the records/settings tabs navigates there and opens it).
+            var searchSheetRequestNonce by rememberSaveable { mutableStateOf(0) }
+            var showFullscreenMenu by rememberSaveable { mutableStateOf(false) }
 
             // One-shot my-location permission flow: grant -> run the request.
             var pendingOneShot by rememberSaveable { mutableStateOf(false) }
@@ -256,19 +298,28 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val navBackStack by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStack?.destination?.route
-                val isExploreFullscreen = fullscreenState.effective &&
+                // Fullscreen continues across tab switches (UX round 3):
+                // the navigation suite stays hidden on every tab and the
+                // records/settings tabs get the thin bar + overlay menu.
+                val isFullscreen = fullscreenState.effective
+                val isExploreFullscreen = isFullscreen &&
                     currentRoute == TopTab.HOME.route
-                // Banner suppression: foreground + (fullscreen or explore
-                // tab). Records/settings keep showing the banner. Writing
-                // both fields atomically also dismisses a banner that is
-                // already visible when suppression turns on.
-                LaunchedEffect(isExploreFullscreen, currentRoute) {
+                // Banner suppression: foreground + (fullscreen on any tab
+                // or explore tab). Writing both fields atomically also
+                // dismisses a banner that is already visible when
+                // suppression turns on. The holder's policy already
+                // suppresses for fullscreen regardless of tab; the UI
+                // side just has to report the effective state truthfully.
+                LaunchedEffect(isFullscreen, currentRoute) {
                     appDisplayStateHolder.update(
-                        isFullscreen = isExploreFullscreen,
+                        isFullscreen = isFullscreen,
                         isExploreTabVisible = currentRoute == TopTab.HOME.route,
                     )
                 }
-                BackHandler(enabled = isExploreFullscreen) {
+                // Back priority: sheet/dialog (handlers inside the tabs,
+                // composed later) > settings detail > fullscreen exit >
+                // tab history (default NavHost back).
+                BackHandler(enabled = isFullscreen && !showFullscreenMenu) {
                     applyFullscreenState(fullscreenState.exitRequested())
                 }
                 fun navigateToTab(tab: TopTab) {
@@ -284,7 +335,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 NavigationSuiteScaffold(
-                    layoutType = if (isExploreFullscreen) {
+                    layoutType = if (isFullscreen) {
                         NavigationSuiteType.None
                     } else {
                         NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(
@@ -296,8 +347,7 @@ class MainActivity : ComponentActivity() {
                             item(
                                 selected = currentRoute == tab.route,
                                 onClick = {
-                                    // Leaving explore clears manual fullscreen.
-                                    applyFullscreenState(fullscreenState.onLeaveExploreTab())
+                                    // Fullscreen continues across tabs.
                                     navigateToTab(tab)
                                 },
                                 icon = {
@@ -311,10 +361,26 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 ) {
+                  Column(modifier = Modifier.fillMaxSize()) {
+                    if (isFullscreen && currentRoute != TopTab.HOME.route) {
+                        FullscreenThinBar(
+                            nearestLabel = homeState.tracking.nearestStation?.let { nearest ->
+                                "${nearest.station.name} / " +
+                                    TrackingNotifications.formatDistance(
+                                        nearest.displayDistanceMeters,
+                                    ) + " ・ ${nearest.station.primaryLineName}"
+                            } ?: when (homeState.tracking.trackingState) {
+                                TrackingState.Stopped -> "停止中"
+                                TrackingState.Paused -> "一時停止中"
+                                TrackingState.Running -> "測位中 ・ 最寄り駅を探索中"
+                            },
+                            onOpenMenu = { showFullscreenMenu = true },
+                        )
+                    }
                     NavHost(
                         navController = navController,
                         startDestination = TopTab.HOME.route,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.weight(1f),
                         enterTransition = { EnterTransition.None },
                         exitTransition = { ExitTransition.None },
                         popEnterTransition = { EnterTransition.None },
@@ -370,7 +436,6 @@ class MainActivity : ComponentActivity() {
                                     )
                                 },
                                 onToggleLines = homeVm::toggleLayerLines,
-                                onToggleVoronoi = homeVm::toggleLayerVoronoi,
                                 onToggleDistanceCircles = homeVm::toggleLayerDistanceCircles,
                                 onSetMapEngine = homeVm::setMapEngine,
                                 onToggleShowArchived = homeVm::toggleShowArchived,
@@ -419,9 +484,7 @@ class MainActivity : ComponentActivity() {
                                     applyFullscreenState(fullscreenState.exitRequested())
                                 },
                                 onNavigateTab = { route ->
-                                    // Menu navigation exits fullscreen first
-                                    // (suppressing multi-window auto re-entry).
-                                    applyFullscreenState(fullscreenState.exitRequested())
+                                    // Fullscreen continues on the other tab.
                                     TopTab.entries.firstOrNull { it.route == route }
                                         ?.let { navigateToTab(it) }
                                 },
@@ -433,6 +496,12 @@ class MainActivity : ComponentActivity() {
                                 onSetAccessedFillColor = homeVm::setVoronoiAccessedFillColor,
                                 onSetZoomButtonsVisible = homeVm::setZoomButtonsVisible,
                                 onDismissOneShot = homeVm::dismissOneShot,
+                                onRecordManualAccess = homeVm::recordManualAccess,
+                                onSetVoronoiShowGameSpec = homeVm::setVoronoiShowGameSpec,
+                                onSetVoronoiShowRealDistance = homeVm::setVoronoiShowRealDistance,
+                                onSetVoronoiGameColor = homeVm::setVoronoiGameColor,
+                                onSetVoronoiRealColor = homeVm::setVoronoiRealColor,
+                                searchSheetRequestNonce = searchSheetRequestNonce,
                             )
                         }
 
@@ -523,7 +592,6 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onTestVibration = { pattern, count -> vibrationController.playTest(pattern, count) },
                                 onRefetchStationDataForAttr = settingsVm::forceRebuildStationDb,
                                 onReopenOnboarding = { showOnboarding = true },
                                 onDismissDbMessage = settingsVm::clearDbMessage,
@@ -531,6 +599,26 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                  }
+                }
+
+                if (showFullscreenMenu && isFullscreen) {
+                    FullscreenMenuSheet(
+                        onDismiss = { showFullscreenMenu = false },
+                        onNavigateTab = { tab ->
+                            showFullscreenMenu = false
+                            navigateToTab(tab)
+                        },
+                        onOpenSearch = {
+                            showFullscreenMenu = false
+                            navigateToTab(TopTab.HOME)
+                            searchSheetRequestNonce++
+                        },
+                        onExitFullscreen = {
+                            showFullscreenMenu = false
+                            applyFullscreenState(fullscreenState.exitRequested())
+                        },
+                    )
                 }
 
                 if (showOnboarding) {
@@ -572,6 +660,136 @@ class MainActivity : ComponentActivity() {
                     ),
                 )
             }
+        }
+    }
+}
+
+/**
+ * Thin nearest-station bar shown on the records/settings tabs while
+ * fullscreen continues there, with the overlay menu button. The
+ * explore tab has its own bar inside HomeScreen.
+ */
+@Composable
+private fun FullscreenThinBar(
+    nearestLabel: String,
+    onOpenMenu: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = nearestLabel,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onOpenMenu, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_app_menu),
+                    contentDescription = "メニュー",
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+private data class FullscreenMenuTile(
+    val iconRes: Int,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+/**
+ * Fullscreen overlay menu (icon + label tile grid) for the
+ * records/settings tabs. There is no bottom exit button on these tabs,
+ * so the exit tile is promoted to the top. Station search navigates to
+ * the explore tab and opens its search sheet; fullscreen continues.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun FullscreenMenuSheet(
+    onDismiss: () -> Unit,
+    onNavigateTab: (TopTab) -> Unit,
+    onOpenSearch: () -> Unit,
+    onExitFullscreen: () -> Unit,
+) {
+    // Back closes the sheet before the fullscreen-exit handler runs.
+    BackHandler(enabled = true) { onDismiss() }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("メニュー", style = MaterialTheme.typography.titleMedium)
+            val tiles = listOf(
+                FullscreenMenuTile(
+                    R.drawable.ic_app_fullscreen_exit,
+                    "フルスクリーン解除",
+                    onExitFullscreen,
+                ),
+                FullscreenMenuTile(R.drawable.ic_tab_explore, "探索") {
+                    onNavigateTab(TopTab.HOME)
+                },
+                FullscreenMenuTile(R.drawable.ic_tab_records, "記録") {
+                    onNavigateTab(TopTab.RECORDS)
+                },
+                FullscreenMenuTile(R.drawable.ic_tab_settings, "設定") {
+                    onNavigateTab(TopTab.SETTINGS)
+                },
+                FullscreenMenuTile(R.drawable.ic_app_search, "駅検索", onOpenSearch),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                tiles.forEach { tile ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .width(104.dp)
+                            .clickable(onClick = tile.onClick)
+                            .semantics { role = Role.Button },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(tile.iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                tile.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            Box(modifier = Modifier.height(16.dp))
         }
     }
 }

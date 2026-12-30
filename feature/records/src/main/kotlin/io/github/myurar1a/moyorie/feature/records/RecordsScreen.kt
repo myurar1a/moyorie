@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import io.github.myurar1a.moyorie.core.database.backup.BackupRestoreMode
 import io.github.myurar1a.moyorie.core.database.backup.CsvColumnMapping
 import io.github.myurar1a.moyorie.core.database.backup.CsvResolutionResult
+import io.github.myurar1a.moyorie.core.database.user.MonthlyAccessSummary
 import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.Station
@@ -130,6 +131,7 @@ fun RecordsScreen(
                 when (tabs[page]) {
                     RecordsTab.ACCESS_HISTORY -> AccessHistorySection(
                         history = uiState.accessHistory,
+                        badges = uiState.accessBadges,
                         onOpenOnMap = onOpenStationOnMap,
                         onDelete = onDeleteAccess,
                     )
@@ -139,7 +141,7 @@ fun RecordsScreen(
                         onDeleteSession = onDeleteTrackSession,
                         onDeleteAll = onDeleteTrackPoints,
                     )
-                    RecordsTab.ACHIEVEMENT -> AchievementSection(uiState.summary)
+                    RecordsTab.ACHIEVEMENT -> AchievementSection(uiState.summary, uiState.monthlySummary)
                     RecordsTab.SEARCH_AND_MANAGE -> SearchAndBackupSection(
                         uiState = uiState,
                         onSearchQueryChanged = onSearchQueryChanged,
@@ -184,6 +186,7 @@ fun RecordsScreen(
 @Composable
 private fun AccessHistorySection(
     history: List<StationAccessEntity>,
+    badges: Map<String, String>,
     onOpenOnMap: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
@@ -224,6 +227,12 @@ private fun AccessHistorySection(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        item {
+            Text(
+                text = "赤新・黄新・今日新はmoyorieの記録に基づく推定です（ゲーム側の記録とは異なる場合があります）。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         items(history, key = { it.stationId }) { item ->
             val sourceLabel = when (AccessSource.fromCode(item.accessSource)) {
                 AccessSource.AUTO -> "自動"
@@ -242,11 +251,18 @@ private fun AccessHistorySection(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(item.stationNameSnapshot, style = MaterialTheme.typography.bodyLarge)
+                        badges[item.stationId]?.let { badge ->
+                            Badge { Text(badge, modifier = Modifier.padding(horizontal = 4.dp)) }
+                        }
                         Badge { Text(sourceLabel, modifier = Modifier.padding(horizontal = 4.dp)) }
                     }
                     Text(item.lineNameSnapshot, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = "${formatter.format(Date(item.lastAccessedAt))} ・ ${item.accessCount}回",
+                        text = if (item.lastAccessedAt > 0L) {
+                            "${formatter.format(Date(item.lastAccessedAt))} ・ ${item.accessCount}回"
+                        } else {
+                            "日時不明 ・ ${item.accessCount}回"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -377,7 +393,7 @@ private fun TrackLogSection(
 }
 
 @Composable
-private fun AchievementSection(summary: AchievementSummary) {
+private fun AchievementSection(summary: AchievementSummary, monthlySummary: MonthlyAccessSummary?) {
     var prefExpanded by rememberSaveable { mutableStateOf(true) }
     var lineExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -396,6 +412,23 @@ private fun AchievementSection(summary: AchievementSummary) {
                     if (summary.archivedAccessedCount > 0 || summary.extraAccessedCount > 0) {
                         Text(
                             text = "別枠：削除済 ${summary.archivedAccessedCount} 件 / 拡張廃駅 ${summary.extraAccessedCount} 件",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+        monthlySummary?.let { monthly ->
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("今月の新駅（${monthly.yearMonth}）", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "今月の黄新 ${monthly.yellowNewCount} 駅／赤新 ${monthly.redNewCount} 駅" +
+                                "／今月アクセス ${monthly.accessedThisMonthCount} 駅",
+                        )
+                        Text(
+                            text = "moyorieの記録に基づく推定です。日時不明の記録は黄新・赤新に数えません。",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -577,6 +610,13 @@ private fun SearchAndBackupSection(
 
                     uiState.csvPlan?.let { plan ->
                         Text("解決済: ${plan.resolved.size} / 要確認: ${plan.needsReview.size} / 未解決: ${plan.unresolved.size}")
+                        val unknownDateCount = plan.resolved.count { it.accessedAtMs <= 0L }
+                        if (unknownDateCount > 0) {
+                            Text(
+                                "うち日時不明 $unknownDateCount 件は、アクセス済み（日時不明）として取り込みます。",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                         plan.needsReview.take(10).forEach { nr ->
                             Text("要確認 [${nr.rowIndex}]: ${nr.rawRow.joinToString(",")} → 候補 ${nr.candidates.joinToString("/") { it.name }}", style = MaterialTheme.typography.bodySmall)
                         }

@@ -63,11 +63,12 @@ class AppSettingsDataStore(
         val decoded = runCatching { json.decodeFromString(AppSettings.serializer(), raw) }
             .getOrNull() ?: return null
         // Migrate legacy bright positron dark URL to genuine OpenFreeMap dark style.
-        return if (decoded.darkStyleUrl == AppSettings.LEGACY_BUGGY_DARK_STYLE_URL) {
+        // normalized(): legacy vibration migration + banner alpha/width clamp.
+        return (if (decoded.darkStyleUrl == AppSettings.LEGACY_BUGGY_DARK_STYLE_URL) {
             decoded.copy(darkStyleUrl = AppSettings.DEFAULT_DARK_STYLE_URL)
         } else {
             decoded
-        }
+        }).normalized()
     }
 
     companion object {

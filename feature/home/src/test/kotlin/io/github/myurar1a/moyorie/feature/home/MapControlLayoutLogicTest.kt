@@ -141,4 +141,84 @@ class MapControlLayoutLogicTest {
         assertTrue(wider.topClusterAtStart)
         assertTrue(wider.showBottomCluster)
     }
+
+    // --- Fullscreen staged shrink/hide (round 3) ---
+
+    private fun staged(
+        available42: Float,
+        available36: Float = available42,
+        zoom: Boolean = true,
+        hasFullscreen: Boolean = true,
+        isExit: Boolean = true,
+    ) = FullscreenButtonLayoutLogic.decide(
+        availableHeightAt42Dp = available42,
+        availableHeightAt36Dp = available36,
+        zoomButtonsVisible = zoom,
+        hasFullscreenButton = hasFullscreen,
+        fullscreenButtonIsExit = isExit,
+    )
+
+    @Test
+    fun fullscreenButtonsStartAt42ThenShrinkTo36() {
+        // 4 buttons: 42dp -> 4*42+3*8 = 192; 36dp -> 168.
+        val roomy = staged(available42 = 192f)
+        assertEquals(42f, roomy.buttonSizeDp, 0f)
+        assertTrue(roomy.showFullscreenButton && roomy.showZoomButtons)
+        assertTrue(roomy.showMyLocationButton)
+        assertFalse(roomy.exitPromotedToMenuTop)
+
+        val tight = staged(available42 = 191f, available36 = 168f)
+        assertEquals(36f, tight.buttonSizeDp, 0f)
+        assertTrue(tight.showFullscreenButton && tight.showZoomButtons)
+        assertTrue(tight.showMyLocationButton)
+    }
+
+    @Test
+    fun fullscreenButtonsHideInOrderFullscreenZoomMyLocation() {
+        // Hide fullscreen first (3 buttons at 36dp = 132), exit promoted.
+        val noFullscreen = staged(available42 = 100f, available36 = 132f)
+        assertFalse(noFullscreen.showFullscreenButton)
+        assertTrue(noFullscreen.showZoomButtons)
+        assertTrue(noFullscreen.showMyLocationButton)
+        assertTrue(noFullscreen.exitPromotedToMenuTop)
+
+        // Then zoom (my-location alone = 36).
+        val noZoom = staged(available42 = 100f, available36 = 36f)
+        assertFalse(noZoom.showFullscreenButton)
+        assertFalse(noZoom.showZoomButtons)
+        assertTrue(noZoom.showMyLocationButton)
+        assertTrue(noZoom.exitPromotedToMenuTop)
+
+        // Then my-location too; the menu button (not decided here) stays.
+        val none = staged(available42 = 100f, available36 = 35f)
+        assertFalse(none.showFullscreenButton)
+        assertFalse(none.showZoomButtons)
+        assertFalse(none.showMyLocationButton)
+        assertTrue(none.exitPromotedToMenuTop)
+    }
+
+    @Test
+    fun autoFullscreenHasNoBottomExitToPromote() {
+        val decision = staged(
+            available42 = 100f,
+            available36 = 100f,
+            hasFullscreen = false,
+            isExit = false,
+        )
+        assertFalse(decision.showFullscreenButton)
+        assertFalse(decision.exitPromotedToMenuTop)
+        // Zoom + my-location at 36dp = 3*36+2*8 = 124 > 100, so zoom hides.
+        assertFalse(decision.showZoomButtons)
+        assertTrue(decision.showMyLocationButton)
+    }
+
+    @Test
+    fun zoomButtonsOffFreesSpace() {
+        // My-location + fullscreen at 42dp = 92.
+        val decision = staged(available42 = 92f, zoom = false)
+        assertEquals(42f, decision.buttonSizeDp, 0f)
+        assertFalse(decision.showZoomButtons)
+        assertTrue(decision.showFullscreenButton)
+        assertTrue(decision.showMyLocationButton)
+    }
 }

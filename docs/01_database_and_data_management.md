@@ -82,8 +82,8 @@
 | カラム | 型 | 制約 | 説明 |
 | :--- | :--- | :--- | :--- |
 | `station_id` | TEXT | PK | 論理キー（有志DB `id.toString()`） |
-| `first_accessed_at` | INTEGER | NOT NULL | 初回アクセス日時（Epoch millis） |
-| `last_accessed_at` | INTEGER | NOT NULL | 最終アクセス日時 |
+| `first_accessed_at` | INTEGER | NOT NULL | 初回アクセス日時（Epoch millis）。`0` = 日時不明（日時なしCSV取込） |
+| `last_accessed_at` | INTEGER | NOT NULL | 最終アクセス日時。`0` = 日時不明 |
 | `access_count` | INTEGER | NOT NULL DEFAULT 1 | アクセス回数 |
 | `access_source` | INTEGER | NOT NULL | `0`: 自動測位 / `1`: 手動 / `2`: JSON復元 / `3`: CSV移行 |
 | `station_name_snapshot` | TEXT | NOT NULL | 記録時の駅名 |
@@ -93,6 +93,20 @@
 | `updated_at` | INTEGER | NOT NULL | 更新時刻（将来クラウド同期用） |
 | `is_deleted` | INTEGER | NOT NULL DEFAULT 0 | `0`: 有効 / `1`: 削除済（将来クラウド同期用） |
 - インデックス：`idx_accesses_active(is_deleted, last_accessed_at)`
+
+#### 3.1.1 `station_access_months`（月次アクセス記録・赤新/黄新/今日新の推定基盤、user.db v2）
+| カラム | 型 | 制約 | 説明 |
+| :--- | :--- | :--- | :--- |
+| `station_id` | TEXT | PK(複合) | 論理キー |
+| `year_month` | TEXT | PK(複合) | アクセスした年月（`yyyy-MM`、Asia/Tokyo固定） |
+| `first_accessed_at` | INTEGER | NOT NULL | その月の初回アクセス日時（Epoch millis、常に正） |
+| `access_count` | INTEGER | NOT NULL DEFAULT 1 | その月のアクセス回数 |
+| `is_inferred` | INTEGER | NOT NULL DEFAULT 0 | `1`: `station_accesses` の初回/最終日時から推定生成した行（中間月は不明で欠落） |
+| `is_deleted` | INTEGER | NOT NULL DEFAULT 0 | 親の `station_accesses` と連動する論理削除 |
+- インデックス：`idx_access_months_active(is_deleted, year_month)`
+- 赤新（初回）・黄新（今月初回）・今日新（今日初回）は **moyorie自身の記録に基づく推定**であり、ゲーム側の記録（再接続アクセス等 moyorie が観測できない事象）とは異なり得る。分類は `core:model` の `NewStationClassifier`（Asia/Tokyo固定、`0` = 日時不明）が担う。日時不明の駅は黄新/赤新に数えず、月次行も持たない。
+- v1→v2マイグレーション（`UserDatabase.MIGRATION_1_2`）：既存行から初月・最終月の最大2行を `is_inferred = 1` で生成する（日時 `0` の行は生成しない。同月なら1行に総回数、月が分かれれば各1回）。論理削除済みアクセスの月次行も `is_deleted = 1` で生成し、通常クエリの `WHERE is_deleted = 0` 規約を月次にも適用する。
+- 記録（`upsertAccess` / `recordManualAccess`）はアクセス行と月次行を単一トランザクションで更新し、記録前状態から分類した `NewStationEvent`（RED/YELLOW/TODAY/NONE）を返す。削除は月次行も論理削除し、復活時はその月の行を初期化して再生成する（消えた他月は復活しない）。今月集計（`getMonthlyAccessSummary`）は月次行と `first_accessed_at` から算出し、推定行も「その月にアクセスがあった」事実として数えるが、日時不明（`first_accessed_at = 0`）は赤新/黄新から除外する。
 
 ### 3.2 `target_stations`（指定駅・接近アラート対象）
 | カラム | 型 | 制約 | 説明 |
@@ -110,6 +124,7 @@
 2. **`station_accesses` Upsert ルール（復活時は新規初期化）**：
    - 既存なし、または `existing.is_deleted == 1`：`is_deleted = 0`, `first_accessed_at = eventTimestampMs`, `last_accessed_at = eventTimestampMs`, `access_count = importedCountOrOne`（通常`1`）, `access_source = newSource`, 全スナップショット上書き、`updated_at = now`。
    - `existing.is_deleted == 0`：`first_accessed_at` / `access_source` 維持（※JSON/CSVマージ時はより古い `first_accessed_at` を採用）、`last_accessed_at = max(existing, event)`、`access_count += 1`（マージ時は`max`または合算）、スナップショット更新、`updated_at = now`。
+   - `eventTimestampMs == 0`（日時不明）はセンチネルとして全ての min/max 比較から除外し、既知の日時を上書きしない。月次行は書かない。アクセス行と月次行の更新・削除連動は §3.1.1 のとおり単一トランザクションで行う。
 3. **`target_stations` Upsert ルール**：
    - `existing.is_deleted == 1` の場合は、`is_deleted = 0`, `created_at = now`, `updated_at = now`, `alert_enabled = true`, 新しい半径・メモ・スナップショットで完全初期化して復活させる。
 
@@ -179,11 +194,13 @@
 
 ## 6. 一括JSONバックアップ & 汎用CSVインポート
 ### 6.1 一括JSONバックアップ（`moyorie_backup_v1.json`）
-- 対象：`accesses`（`is_deleted = 0` のみ・主キー `station_id`）、`targets`（`is_deleted = 0` のみ・主キー `station_id`）、`settings`（`AppSettings`）＋ `backup_schema_version = 1`, `station_db_version`, `exported_at_epoch_ms`。（移動記録 `track_points` および `DeviceLocalState` は対象外）。
-- リストア時は「マージ（古い初回日時・新しい最終日時・多い回数採用）」と「上書き復元」を選択可。未知キーは無視（`ignoreUnknownKeys = true`）。
+- 対象：`accesses`（`is_deleted = 0` のみ・主キー `station_id`）、`targets`（`is_deleted = 0` のみ・主キー `station_id`）、`access_months`（`is_deleted = 0` のみ・複合キー `station_id` + `year_month`）、`settings`（`AppSettings`）＋ `backup_schema_version = 1`, `station_db_version`, `exported_at_epoch_ms`。（移動記録 `track_points` および `DeviceLocalState` は対象外）。
+- `access_months` はスキーマv1のまま追加したキーであり、旧アプリは未知キーとして無視して読める。`access_months` のない旧バックアップの復元時は、各アクセスの初回/最終日時から月次行を推定生成する（§3.1.1）。
+- リストア時は「マージ（古い初回日時・新しい最終日時・多い回数採用）」と「上書き復元」を選択可。マージ時の月次は union（`first_accessed_at` は小さい方、`access_count` は大きい方、`is_inferred` は両方推定のときだけ維持）。未知キーは無視（`ignoreUnknownKeys = true`）。
 
 ### 6.2 汎用CSVインポート（`CsvStationImporter`）
 - UTF-8（BOM有無）および Shift_JIS（CP932）自動判別。
 - 先頭5行プレビュー上で柔軟な列マッピングUI（`駅ID`, `駅コード`, `駅名`, `路線名`, `緯度`, `経度`, `アクセス日時`, `アクセス回数`）。
 - 駅名解決パイプライン：①`station_id` 一致 → ②`source_code`（駅コード）一致 → ③正規化 `駅名` 一致 → ④`路線名` 部分一致／`緯度・経度` 最近傍（1km以内）→ ⑤未解決複数候補は「要確認UI」へ分離。
-- ドライランプレビュー後に単一トランザクションで保存（Upsertは3.3規約に従う）。
+- アクセス日時列は `yyyy/MM/dd`・`yyyy-MM-dd`・`yyyy.MM.dd`・`yyyyMMdd`・`yyyy年M月d日`（いずれも `HH:mm[:ss]` 付き可、Asia/Tokyo解釈）、ISO-8601（オフセット/`Z`付き）、epoch millis / 10桁epoch秒を受け付ける。日時なし・解釈不能な行は取込日時で埋めず「日時不明」（`first_accessed_at = last_accessed_at = 0`、月次行なし）として取り込む。同一駅の複数行が異なる月にまたがる場合は月次行を各月生成する。
+- ドライランプレビュー後に単一トランザクションで保存（Upsertは3.3規約に従う）。取込結果には赤新/黄新/今日新の駅数と日時不明件数の内訳を含める。

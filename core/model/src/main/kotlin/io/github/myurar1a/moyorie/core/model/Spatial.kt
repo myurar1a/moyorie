@@ -34,7 +34,13 @@ data class BoundingBox(
 
 data class NearbyStation(
     val station: Station,
+    /**
+     * Judgment distance used for ordering (game-spec in EKIMEMO_GAME mode,
+     * real distance in precise mode). Not for display.
+     */
     val distanceMeters: Double,
+    /** Real distance for display (m/km), radius checks, and notifications. */
+    val displayDistanceMeters: Double = distanceMeters,
 )
 
 /**

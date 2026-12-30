@@ -134,6 +134,11 @@ fun MiniRadarCanvas(
                     // inside the pin and clear of the designated ring.
                     style.centerDotArgb?.let { centerDotArgb ->
                         drawCircle(
+                            color = Color.White,
+                            radius = r * style.centerDotRadiusScale + 1f,
+                            center = pt,
+                        )
+                        drawCircle(
                             color = Color(centerDotArgb.toInt()),
                             radius = r * style.centerDotRadiusScale,
                             center = pt,

@@ -12,6 +12,7 @@ import io.github.myurar1a.moyorie.core.database.backup.CsvResolutionResult
 import io.github.myurar1a.moyorie.core.database.backup.CsvStationImporter
 import io.github.myurar1a.moyorie.core.database.station.StationDatabaseHolder
 import io.github.myurar1a.moyorie.core.database.station.toDomain
+import io.github.myurar1a.moyorie.core.database.user.MonthlyAccessSummary
 import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.database.user.TrackLogMaintenanceManager
 import io.github.myurar1a.moyorie.core.database.user.UserDao
@@ -23,6 +24,7 @@ import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.GeoPoint
 import io.github.myurar1a.moyorie.core.model.Line
 import io.github.myurar1a.moyorie.core.model.LineSearchTarget
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
 import io.github.myurar1a.moyorie.core.model.Station
 import io.github.myurar1a.moyorie.core.model.StationLine
 import io.github.myurar1a.moyorie.feature.tracking.TrackingStateHolder
@@ -57,6 +59,9 @@ data class TrackSessionSummary(
 data class RecordsUiState(
     val defaultTab: RecordsTab = RecordsTab.ACCESS_HISTORY,
     val accessHistory: List<StationAccessEntity> = emptyList(),
+    /** Red/yellow/today badge per station_id, estimated from moyorie records. */
+    val accessBadges: Map<String, String> = emptyMap(),
+    val monthlySummary: MonthlyAccessSummary? = null,
     val trackSessions: List<TrackSessionSummary> = emptyList(),
     val summary: AchievementSummary = AchievementSummary(0, 0, 0, 0, emptyList(), emptyList()),
     val searchQuery: String = "",
@@ -181,11 +186,24 @@ class RecordsViewModel @Inject constructor(
                     val trackCount = allPoints.size
                     val trackBytes = trackLogMaintenanceManager.estimateUsedBytes()
                     val summary = AchievementCalculator.compute(cachedStations, cachedLines, cachedStationLines, accessed)
-                    LoadedRecords(activeAccesses, sessions, accessed, targets, trackCount, trackBytes, summary)
+                    val nowMs = System.currentTimeMillis()
+                    val monthlySummary = userDao.getMonthlyAccessSummary(nowMs)
+                    val monthFirstByStation = userDao
+                        .getActiveAccessMonths(NewStationClassifier.yearMonthKey(nowMs))
+                        .associate { it.stationId to it.firstAccessedAt }
+                    val badges = activeAccesses.associate {
+                        it.stationId to NewStationBadges.badgeLabel(it, monthFirstByStation[it.stationId], nowMs)
+                    }
+                    LoadedRecords(
+                        activeAccesses, sessions, accessed, targets, trackCount, trackBytes, summary,
+                        badges, monthlySummary,
+                    )
                 }
                 _uiState.update {
                     it.copy(
                         accessHistory = loaded.accessHistory,
+                        accessBadges = loaded.accessBadges,
+                        monthlySummary = loaded.monthlySummary,
                         trackSessions = loaded.trackSessions,
                         summary = loaded.summary,
                         accessedStationIds = loaded.accessed,
@@ -525,7 +543,7 @@ class RecordsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val all = plan.resolved + extraResolved
-                mutationMutex.withLock {
+                val result = mutationMutex.withLock {
                     withContext(Dispatchers.IO) {
                         csvStationImporter.commitResolved(all, userDatabase, System.currentTimeMillis())
                     }
@@ -536,7 +554,9 @@ class RecordsViewModel @Inject constructor(
                         csvPreview = null,
                         csvPlan = null,
                         pendingCsvBytes = null,
-                        message = "CSVから ${all.size} 件のアクセス記録を取り込みました",
+                        message = "CSVから ${result.importedRowCount} 件のアクセス記録を取り込みました" +
+                            "（赤新 ${result.redNewCount} 駅・黄新 ${result.yellowNewCount} 駅" +
+                            "・今日新 ${result.todayNewCount} 駅・日時不明 ${result.unknownDateCount} 件）",
                     )
                 }
                 reloadAll()
@@ -563,5 +583,7 @@ class RecordsViewModel @Inject constructor(
         val trackCount: Int,
         val trackBytes: Long,
         val summary: AchievementSummary,
+        val accessBadges: Map<String, String>,
+        val monthlySummary: MonthlyAccessSummary,
     )
 }

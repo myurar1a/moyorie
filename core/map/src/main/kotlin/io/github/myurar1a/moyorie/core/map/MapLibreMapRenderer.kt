@@ -233,7 +233,7 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                             val cluster = MapGeoJsonBuilder.resolveTappedCluster(
                                 tapLat = latLng.latitude,
                                 tapLng = latLng.longitude,
-                                voronoiCells = latestPayload.voronoiCells,
+                                voronoiCells = latestPayload.judgmentVoronoiCells,
                                 pins = latestPayload.pins,
                             )
                             if (cluster != null) {
@@ -299,7 +299,10 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
     companion object {
         const val SRC_LINES_MAIN = "src_moyorie_lines_main"
         const val SRC_LINES_EXTRA = "src_moyorie_lines_extra"
+        /** Game-spec diagram source (legacy id, kept stable). */
         const val SRC_VORONOI = "src_moyorie_voronoi"
+        const val SRC_VORONOI_GAME = SRC_VORONOI
+        const val SRC_VORONOI_REAL = "src_moyorie_voronoi_real"
         const val SRC_TRACK = "src_moyorie_track"
         const val SRC_RADAR = "src_moyorie_radar"
         const val SRC_PINS = "src_moyorie_pins"
@@ -309,19 +312,21 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
          * 1. Base map -> 2. Railway lines -> 3. Voronoi -> 4. Track log -> 5. Radar -> 6. Station pins
          */
         fun installOverlayLayers(style: Style) {
-            listOf(SRC_LINES_MAIN, SRC_LINES_EXTRA, SRC_VORONOI, SRC_TRACK, SRC_RADAR, SRC_PINS, SRC_USER_ACCURACY, SRC_USER_DOT).forEach { id ->
+            listOf(SRC_LINES_MAIN, SRC_LINES_EXTRA, SRC_VORONOI_GAME, SRC_VORONOI_REAL, SRC_TRACK, SRC_RADAR, SRC_PINS, SRC_USER_ACCURACY, SRC_USER_DOT).forEach { id ->
                 if (style.getSource(id) == null) {
                     style.addSource(GeoJsonSource(id, MapGeoJsonBuilder.EMPTY_COLLECTION))
                 }
             }
 
             // Railway lines: JR and Shinkansen share the same map symbol
-            // (dark outline, white band, coloured dashes on top) and differ
-            // only in dash colour (black / green, carried by the `color`
-            // property); other lines keep their colour as a solid line.
-            // Dash patterns cannot be data-driven, so JR/Shinkansen get
-            // their own filtered layers over the same source. The symbol's
-            // total width is only ~1.33x an ordinary line.
+            // (black outline, band, coloured dashes on top); band/dash
+            // colours switch by (kind x light/dark) and travel in the
+            // `bandColor` / `color` GeoJSON properties, so the layers are
+            // fully data-driven. Other lines keep their colour as a solid
+            // line. Dash patterns cannot be data-driven, so JR/Shinkansen
+            // get their own filtered layers over the same source. The
+            // symbol's total width is only ~1.33x an ordinary line, and
+            // all three railway layers are opaque.
             val railKindFilter = Expression.any(
                 Expression.eq(Expression.get("kind"), Expression.literal("JR")),
                 Expression.eq(Expression.get("kind"), Expression.literal("SHINKANSEN")),
@@ -330,9 +335,9 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 style.addLayer(
                     LineLayer("lyr_moyorie_lines_rail_outline", SRC_LINES_MAIN)
                         .withProperties(
-                            lineColor(Color.parseColor(MapGeoJsonBuilder.RAIL_OUTLINE_HEX)),
+                            lineColor(Expression.get("outlineColor")),
                             lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_OUTLINE_WIDTH),
-                            lineOpacity(0.9f),
+                            lineOpacity(1.0f),
                         )
                         .withFilter(railKindFilter),
                 )
@@ -341,9 +346,9 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 style.addLayer(
                     LineLayer("lyr_moyorie_lines_rail_casing", SRC_LINES_MAIN)
                         .withProperties(
-                            lineColor(Color.parseColor(MapGeoJsonBuilder.RAIL_CASING_HEX)),
+                            lineColor(Expression.get("bandColor")),
                             lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_BAND_WIDTH),
-                            lineOpacity(0.95f),
+                            lineOpacity(1.0f),
                         )
                         .withFilter(railKindFilter),
                 )
@@ -370,8 +375,15 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                         .withProperties(
                             lineColor(Expression.get("color")),
                             lineWidth(MapGeoJsonBuilder.MAPLIBRE_RAIL_BAND_WIDTH),
-                            lineDasharray(arrayOf(1.6f, 1.6f)),
-                            lineOpacity(0.95f),
+                            // Dash 6x / gap 3x the band width
+                            // (dasharray units are line-width multiples).
+                            lineDasharray(
+                                arrayOf(
+                                    MapGeoJsonBuilder.RAIL_DASH_WIDTH_MULTIPLE,
+                                    MapGeoJsonBuilder.RAIL_GAP_WIDTH_MULTIPLE,
+                                ),
+                            ),
+                            lineOpacity(1.0f),
                         )
                         .withFilter(railKindFilter),
                 )
@@ -386,17 +398,40 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                     ),
                 )
             }
-            if (style.getLayer("lyr_moyorie_voronoi_fill") == null) {
+            // Dual Voronoi: real-distance diagram below, game-spec above
+            // (game-spec is the default judgment diagram). Fills for both
+            // sit below both boundary layers so neither diagram's fill can
+            // wash out the other's lines. Only the judgment diagram's
+            // GeoJSON carries fill/emphasis properties; the other side is
+            // plain boundaries in its configured colour.
+            if (style.getLayer("lyr_moyorie_voronoi_real_fill") == null) {
                 style.addLayer(
-                    FillLayer("lyr_moyorie_voronoi_fill", SRC_VORONOI).withProperties(
+                    FillLayer("lyr_moyorie_voronoi_real_fill", SRC_VORONOI_REAL).withProperties(
                         fillColor(Expression.get("fillColor")),
                         fillOpacity(Expression.get("fillOpacity")),
                     ),
                 )
             }
+            if (style.getLayer("lyr_moyorie_voronoi_fill") == null) {
+                style.addLayer(
+                    FillLayer("lyr_moyorie_voronoi_fill", SRC_VORONOI_GAME).withProperties(
+                        fillColor(Expression.get("fillColor")),
+                        fillOpacity(Expression.get("fillOpacity")),
+                    ),
+                )
+            }
+            if (style.getLayer("lyr_moyorie_voronoi_real_line") == null) {
+                style.addLayer(
+                    LineLayer("lyr_moyorie_voronoi_real_line", SRC_VORONOI_REAL).withProperties(
+                        lineColor(Expression.get("boundaryColor")),
+                        lineWidth(Expression.get("boundaryWidth")),
+                        lineOpacity(Expression.get("boundaryOpacity")),
+                    ),
+                )
+            }
             if (style.getLayer("lyr_moyorie_voronoi_line") == null) {
                 style.addLayer(
-                    LineLayer("lyr_moyorie_voronoi_line", SRC_VORONOI).withProperties(
+                    LineLayer("lyr_moyorie_voronoi_line", SRC_VORONOI_GAME).withProperties(
                         lineColor(Expression.get("boundaryColor")),
                         lineWidth(Expression.get("boundaryWidth")),
                         lineOpacity(Expression.get("boundaryOpacity")),
@@ -456,7 +491,9 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                         circleColor(Expression.get("centerDotColor")),
                         circleOpacity(Expression.get("centerDotAlpha")),
                         circleRadius(Expression.get("centerDotRadius")),
-                        circleStrokeWidth(0f),
+                        circleStrokeColor(Color.WHITE),
+                        circleStrokeWidth(Expression.get("centerDotStrokeWidth")),
+                        circleStrokeOpacity(Expression.get("centerDotAlpha")),
                     ),
                 )
             }
@@ -509,25 +546,43 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                 )
             }
             if (diff.voronoi) {
-                // Cells exist when boundaries OR the accessed fill is on;
-                // showVoronoi only gates the normal borders.
-                val cellsVisible = payload.showVoronoi || payload.voronoiAccessedFillEnabled
-                style.getSourceAs<GeoJsonSource>(SRC_VORONOI)?.setGeoJson(
-                    if (cellsVisible) {
-                        MapGeoJsonBuilder.buildVoronoiGeoJson(
-                            cells = payload.voronoiCells,
-                            nearestStationId = payload.nearestStationId,
-                            selectedStationId = payload.selectedStationId,
-                            accessedStationIds = payload.accessedStationIds,
-                            accessedFillEnabled = payload.voronoiAccessedFillEnabled,
-                            accessedFillColorHex = payload.voronoiAccessedFillColorHex,
-                            accessedFillOpacity = payload.voronoiAccessedFillOpacity,
-                            showBoundary = payload.showVoronoi,
-                        )
-                    } else {
-                        MapGeoJsonBuilder.EMPTY_COLLECTION
-                    },
-                )
+                // Each diagram shows its boundaries when the master toggle
+                // and its own toggle are on. The judgment diagram is also
+                // rendered (fill-only) when the accessed fill is on, even
+                // if its boundary toggle is off; emphasis/accessed fill
+                // never apply to the non-judgment diagram.
+                fun voronoiGeoJson(kind: VoronoiDiagramKind): String {
+                    val isJudgment = kind == payload.voronoiJudgmentKind
+                    val showBoundary = payload.showVoronoi && when (kind) {
+                        VoronoiDiagramKind.GAME_SPEC -> payload.voronoiShowGameSpec
+                        VoronoiDiagramKind.REAL_DISTANCE -> payload.voronoiShowRealDistance
+                    }
+                    val cells = when (kind) {
+                        VoronoiDiagramKind.GAME_SPEC -> payload.effectiveGameVoronoiCells
+                        VoronoiDiagramKind.REAL_DISTANCE -> payload.effectiveRealVoronoiCells
+                    }
+                    if (!showBoundary && !(isJudgment && payload.voronoiAccessedFillEnabled)) {
+                        return MapGeoJsonBuilder.EMPTY_COLLECTION
+                    }
+                    return MapGeoJsonBuilder.buildVoronoiGeoJson(
+                        cells = cells,
+                        nearestStationId = if (isJudgment) payload.nearestStationId else null,
+                        selectedStationId = if (isJudgment) payload.selectedStationId else null,
+                        accessedStationIds = if (isJudgment) payload.accessedStationIds else emptySet(),
+                        accessedFillEnabled = isJudgment && payload.voronoiAccessedFillEnabled,
+                        accessedFillColorHex = payload.voronoiAccessedFillColorHex,
+                        accessedFillOpacity = payload.voronoiAccessedFillOpacity,
+                        showBoundary = showBoundary,
+                        normalBoundaryColorHex = when (kind) {
+                            VoronoiDiagramKind.GAME_SPEC -> payload.voronoiGameColorHex
+                            VoronoiDiagramKind.REAL_DISTANCE -> payload.voronoiRealColorHex
+                        },
+                    )
+                }
+                style.getSourceAs<GeoJsonSource>(SRC_VORONOI_GAME)
+                    ?.setGeoJson(voronoiGeoJson(VoronoiDiagramKind.GAME_SPEC))
+                style.getSourceAs<GeoJsonSource>(SRC_VORONOI_REAL)
+                    ?.setGeoJson(voronoiGeoJson(VoronoiDiagramKind.REAL_DISTANCE))
             }
             if (diff.track) {
                 style.getSourceAs<GeoJsonSource>(SRC_TRACK)?.setGeoJson(

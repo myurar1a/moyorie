@@ -60,7 +60,6 @@ import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.ReNotifyMode
 import io.github.myurar1a.moyorie.core.model.ThemeMode
 import io.github.myurar1a.moyorie.core.model.TtsTargetFilter
-import io.github.myurar1a.moyorie.core.model.VibrationPattern
 import io.github.myurar1a.moyorie.core.ui.AccessedFillColorSelector
 import io.github.myurar1a.moyorie.core.ui.ColorMath
 import io.github.myurar1a.moyorie.core.ui.HsvColorPicker
@@ -82,6 +81,7 @@ private enum class SettingsDetail {
     MAP_COLORS,
     STYLE_URLS,
     BANNER,
+    VIBRATION,
     SUPPRESS_PACKAGES,
 }
 
@@ -92,9 +92,9 @@ private enum class SettingsDetail {
  * numeric value. List scroll and expansion state are hoisted above the
  * detail switch so returning from a detail screen restores them.
  *
- * [onTestVibration] is a delegation point: actual vibration playback is
- * implemented on the tracking side and wired by the app, mirroring the
- * existing [onTestTtsSpeak] wiring. [onRefetchStationDataForAttr]
+ * Vibration test playback is implemented inside feature:settings
+ * (VibrationTestPlayer), so this screen does not depend on
+ * feature:tracking for it. [onRefetchStationDataForAttr]
  * forces a station DB rebuild to pick up Ekimemo attribute data.
  */
 @Composable
@@ -108,7 +108,6 @@ fun SettingsScreen(
     onReopenOnboarding: () -> Unit,
     onDismissDbMessage: () -> Unit,
     onDismissSettingsMessage: () -> Unit = {},
-    onTestVibration: (VibrationPattern, Int) -> Unit = { _, _ -> },
     onRefetchStationDataForAttr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -146,7 +145,6 @@ fun SettingsScreen(
                 onOpenOverlaySettings = onOpenOverlaySettings,
                 onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                 onTestTtsSpeak = onTestTtsSpeak,
-                onTestVibration = onTestVibration,
                 onReopenOnboarding = onReopenOnboarding,
                 onDismissDbMessage = onDismissDbMessage,
                 onDismissSettingsMessage = onDismissSettingsMessage,
@@ -324,6 +322,52 @@ fun SettingsScreen(
                     },
                     enabled = s.voronoiAccessedFillEnabled,
                 )
+                HorizontalDivider()
+                Text("ボロノイ境界", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    SettingsDescriptions.VORONOI_DUAL,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SettingSwitchRow(
+                    title = "駅メモ仕様の境界を表示",
+                    checked = s.voronoiShowGameSpec,
+                ) { on ->
+                    onUpdateSettings {
+                        it.copy(
+                            voronoiShowGameSpec = on,
+                            showVoronoi = on || it.voronoiShowRealDistance,
+                        )
+                    }
+                }
+                VoronoiBoundaryColorField(
+                    title = "駅メモ仕様の境界色",
+                    colorHex = s.voronoiGameColorHex,
+                    enabled = s.voronoiShowGameSpec,
+                ) { hex -> onUpdateSettings { it.copy(voronoiGameColorHex = hex) } }
+                SettingSwitchRow(
+                    title = "実距離の境界を表示",
+                    checked = s.voronoiShowRealDistance,
+                ) { on ->
+                    onUpdateSettings {
+                        it.copy(
+                            voronoiShowRealDistance = on,
+                            showVoronoi = on || it.voronoiShowGameSpec,
+                        )
+                    }
+                }
+                VoronoiBoundaryColorField(
+                    title = "実距離の境界色",
+                    colorHex = s.voronoiRealColorHex,
+                    enabled = s.voronoiShowRealDistance,
+                ) { hex -> onUpdateSettings { it.copy(voronoiRealColorHex = hex) } }
+                if (s.distanceMode == DistanceMode.GEODESIC_VINCENTY) {
+                    Text(
+                        text = SettingsRules.NOTE_GEODESIC_VORONOI,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
             }
 
             SettingsDetail.STYLE_URLS -> DetailScaffold(
@@ -367,12 +411,50 @@ fun SettingsScreen(
                     range = 1..15,
                     enabled = s.bannerOverlayEnabled,
                 ) { v -> onUpdateSettings { it.copy(bannerDurationSec = v) } }
+                IntField(
+                    title = "バナー背景の不透明度",
+                    description = SettingsDescriptions.BANNER_ALPHA,
+                    value = s.bannerBackgroundAlphaPercent.coerceIn(20, 100),
+                    presets = listOf(20, 40, 60, 80, 90, 100),
+                    format = { "${it}%" },
+                    range = 20..100,
+                    enabled = s.bannerOverlayEnabled,
+                ) { v ->
+                    onUpdateSettings {
+                        it.copy(bannerBackgroundAlphaPercent = v.coerceIn(20, 100))
+                    }
+                }
+                IntField(
+                    title = "バナーの幅",
+                    description = SettingsDescriptions.BANNER_WIDTH,
+                    value = s.bannerWidthPercent.coerceIn(50, 100),
+                    presets = listOf(50, 60, 70, 80, 90, 100),
+                    format = { "${it}%" },
+                    range = 50..100,
+                    enabled = s.bannerOverlayEnabled,
+                ) { v ->
+                    onUpdateSettings {
+                        it.copy(bannerWidthPercent = v.coerceIn(50, 100))
+                    }
+                }
                 BannerBackgroundField(
                     colorHex = s.bannerBackgroundColorHex,
+                    alphaPercent = s.bannerBackgroundAlphaPercent.coerceIn(20, 100),
+                    widthPercent = s.bannerWidthPercent.coerceIn(50, 100),
                     enabled = s.bannerOverlayEnabled,
                     onColorChange = { hex ->
                         onUpdateSettings { it.copy(bannerBackgroundColorHex = hex) }
                     },
+                )
+            }
+
+            SettingsDetail.VIBRATION -> DetailScaffold(
+                title = "バイブレーション",
+                onBack = { detailName = SettingsDetail.NONE.name },
+            ) {
+                VibrationSettingsContent(
+                    settings = s,
+                    onUpdateSettings = onUpdateSettings,
                 )
             }
 
@@ -478,7 +560,6 @@ private fun SettingsCategoryList(
     onOpenOverlaySettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onTestTtsSpeak: () -> Unit,
-    onTestVibration: (VibrationPattern, Int) -> Unit,
     onReopenOnboarding: () -> Unit,
     onDismissDbMessage: () -> Unit,
     onDismissSettingsMessage: () -> Unit,
@@ -631,10 +712,11 @@ private fun SettingsCategoryList(
                     title = "距離計算モード",
                     description = SettingsDescriptions.DISTANCE_MODE,
                     options = listOf(
-                        DistanceMode.SIMPLE_APPROX to "簡易計算",
-                        DistanceMode.GEODESIC_VINCENTY to "精密計算（楕円体モデル）",
+                        DistanceMode.EKIMEMO_GAME to "駅メモ仕様（既定）",
+                        DistanceMode.GEODESIC_VINCENTY to "精密計算（実距離・楕円体）",
                     ),
-                    selected = s.distanceMode,
+                    // Legacy SIMPLE_APPROX reads as game spec.
+                    selected = s.distanceMode.effective,
                 ) { mode -> onUpdateSettings { it.copy(distanceMode = mode) } }
                 if (s.distanceMode == DistanceMode.GEODESIC_VINCENTY) {
                     Text(
@@ -734,10 +816,29 @@ private fun SettingsCategoryList(
                     checked = s.showLinePolylines,
                 ) { on -> onUpdateSettings { it.copy(showLinePolylines = on) } }
                 SettingSwitchRow(
-                    title = "ボロノイ境界を表示",
+                    title = "ボロノイ境界（駅メモ仕様）を表示",
                     description = SettingsDescriptions.SHOW_VORONOI,
-                    checked = s.showVoronoi,
-                ) { on -> onUpdateSettings { it.copy(showVoronoi = on) } }
+                    checked = s.voronoiShowGameSpec,
+                ) { on ->
+                    onUpdateSettings {
+                        it.copy(
+                            voronoiShowGameSpec = on,
+                            showVoronoi = on || it.voronoiShowRealDistance,
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    title = "ボロノイ境界（実距離）を表示",
+                    description = SettingsDescriptions.VORONOI_DUAL,
+                    checked = s.voronoiShowRealDistance,
+                ) { on ->
+                    onUpdateSettings {
+                        it.copy(
+                            voronoiShowRealDistance = on,
+                            showVoronoi = on || it.voronoiShowGameSpec,
+                        )
+                    }
+                }
                 SettingSwitchRow(
                     title = "アクセス済みエリアを塗る",
                     description = SettingsDescriptions.VORONOI_ACCESSED_FILL,
@@ -805,34 +906,10 @@ private fun SettingsCategoryList(
                     format = { "${it}m" },
                     range = 50..2000,
                 ) { v -> onUpdateSettings { it.copy(defaultTargetRadiusMeters = v) } }
-                SettingEnumChipRow(
+                DetailLinkRow(
                     title = "バイブレーション",
                     description = SettingsDescriptions.VIBRATION,
-                    options = VibrationPattern.entries.map { pattern ->
-                        pattern to SettingsDescriptions.vibrationLabel(
-                            pattern, s.vibrationRepeatCount,
-                        )
-                    },
-                    selected = s.vibrationPattern,
-                ) { pattern -> onUpdateSettings { it.copy(vibrationPattern = pattern) } }
-                if (s.vibrationPattern == VibrationPattern.REPEAT) {
-                    SettingEnumChipRow(
-                        title = "繰り返し回数",
-                        description = SettingsDescriptions.VIBRATION_REPEAT_COUNT,
-                        options = (2..5).map { count -> count to "${count}回" },
-                        selected = SettingsRules.clampVibrationRepeatCount(
-                            s.vibrationRepeatCount,
-                        ),
-                    ) { count ->
-                        onUpdateSettings { it.copy(vibrationRepeatCount = count) }
-                    }
-                }
-                OutlinedButton(
-                    onClick = {
-                        onTestVibration(s.vibrationPattern, s.vibrationRepeatCount)
-                    },
-                    enabled = s.vibrationPattern != VibrationPattern.NONE,
-                ) { Text("バイブレーションテスト") }
+                ) { onOpenDetail(SettingsDetail.VIBRATION) }
                 HorizontalDivider()
                 SettingSwitchRow(
                     title = "対象アプリ起動中は音・バイブ・読み上げを抑止",
@@ -932,11 +1009,20 @@ private fun SettingsCategoryList(
                     title = "通知バナーの詳細",
                     description = SettingsDescriptions.BANNER_DETAIL,
                 ) { onOpenDetail(SettingsDetail.BANNER) }
-                SettingSwitchRow(
-                    title = "常駐ミニHUDオーバーレイ",
-                    description = SettingsDescriptions.MINI_HUD,
-                    checked = s.miniHudEnabled,
-                ) { on -> onUpdateSettings { it.copy(miniHudEnabled = on) } }
+                // Mini HUD is not available yet: greyed out as a whole.
+                Column(modifier = Modifier.alpha(0.5f)) {
+                    SettingSwitchRow(
+                        title = "常駐ミニHUDオーバーレイ",
+                        description = SettingsDescriptions.MINI_HUD,
+                        checked = false,
+                        enabled = false,
+                    ) { }
+                    Text(
+                        "今後のアップデートで対応予定です。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 FloatField(
                     title = "ミニHUD不透明度",
                     description = SettingsDescriptions.MINI_HUD_ALPHA,
@@ -945,7 +1031,7 @@ private fun SettingsCategoryList(
                     format = { SettingsValueFormat.formatPercent(it) },
                     range = 0.3f..1.0f,
                     snapStep = 0.01f,
-                    enabled = s.miniHudEnabled,
+                    enabled = false,
                 ) { v -> onUpdateSettings { it.copy(miniHudAlpha = v) } }
                 SettingEnumChipRow(
                     title = "ミニHUDタップ時の動作",
@@ -956,7 +1042,7 @@ private fun SettingsCategoryList(
                         MiniHudTapAction.EXPAND_MAPLIBRE to "地図展開",
                     ),
                     selected = s.miniHudTapAction,
-                    enabled = s.miniHudEnabled,
+                    enabled = false,
                 ) { action -> onUpdateSettings { it.copy(miniHudTapAction = action) } }
             }
         }
@@ -1352,6 +1438,8 @@ private fun IntervalField(
 @Composable
 private fun BannerBackgroundField(
     colorHex: String?,
+    alphaPercent: Int = 100,
+    widthPercent: Int = 100,
     enabled: Boolean,
     onColorChange: (String?) -> Unit,
 ) {
@@ -1382,12 +1470,14 @@ private fun BannerBackgroundField(
         val textColor = customArgb?.let {
             argbLongToColor(ColorMath.readableTextColorArgb(it))
         } ?: MaterialTheme.colorScheme.onSurfaceVariant
+        // Mock preview reflects background opacity (text stays opaque)
+        // and width as a fraction of the screen width.
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = backgroundColor,
+            color = backgroundColor.copy(alpha = alphaPercent.coerceIn(20, 100) / 100f),
             contentColor = textColor,
             shadowElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(widthPercent.coerceIn(50, 100) / 100f),
         ) {
             Row(
                 modifier = Modifier.padding(14.dp),
@@ -1443,6 +1533,65 @@ private fun BannerBackgroundField(
                 onClick = { onColorChange(null) },
                 enabled = enabled,
             ) { Text("既定に戻す") }
+        }
+    }
+}
+
+/**
+ * Voronoi boundary colour: swatch row that expands the shared HSV
+ * picker inline. Persists on gesture finish only.
+ */
+@Composable
+private fun VoronoiBoundaryColorField(
+    title: String,
+    colorHex: String,
+    enabled: Boolean,
+    onColorChange: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var localArgb by remember(colorHex) {
+        mutableStateOf(ColorMath.parseHexColor(colorHex) ?: 0xFF1E88E5L)
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled) { expanded = !expanded }
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(argbLongToColor(localArgb)),
+                )
+                Column {
+                    Text(title, style = MaterialTheme.typography.bodyMedium)
+                    Text(colorHex, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text(
+                if (expanded) "閉じる" else "変更",
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        if (expanded && enabled) {
+            HsvColorPicker(
+                colorArgb = localArgb,
+                onColorChange = { localArgb = it },
+                onColorChangeFinished = {
+                    onColorChange(ColorMath.formatHexColor(localArgb))
+                },
+            )
         }
     }
 }

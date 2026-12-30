@@ -56,6 +56,7 @@ import io.github.myurar1a.moyorie.core.map.MapRenderer
 import io.github.myurar1a.moyorie.core.map.MiniMapLifecycleBridge
 import io.github.myurar1a.moyorie.core.map.MiniMapViewAdapter
 import io.github.myurar1a.moyorie.core.map.StationPinKind
+import io.github.myurar1a.moyorie.core.map.VoronoiDiagramKind
 import io.github.myurar1a.moyorie.core.model.BoundingBox
 import io.github.myurar1a.moyorie.core.model.LineKind
 import io.github.myurar1a.moyorie.core.model.MapEngine
@@ -243,7 +244,7 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                             val cluster = MapGeoJsonBuilder.resolveTappedCluster(
                                 tapLat = latLng.latitude,
                                 tapLng = latLng.longitude,
-                                voronoiCells = latestPayload.voronoiCells,
+                                voronoiCells = latestPayload.judgmentVoronoiCells,
                                 pins = latestPayload.pins,
                             )
                             if (cluster != null) {
@@ -320,17 +321,22 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         userObjects: MutableList<Circle>,
     ) {
         // 2. Railway polylines. JR and Shinkansen share the same map symbol
-        // (dark outline, white band, coloured dashes) and differ only in
-        // dash colour (black / green); other lines keep their colour,
+        // (black outline, band, coloured dashes) with band/dash colours
+        // switching by (kind x light/dark); other lines keep their colour,
         // extra (closed) lines stay grey dashed. The symbol's total width
-        // is only ~1.36x an ordinary line.
+        // is only ~1.36x an ordinary line, and all three railway layers
+        // are opaque.
         val diff = MapPayloadDiff.diff(previous, payload)
         if (diff.lines) {
             lineObjects.forEach { it.remove() }
             lineObjects.clear()
             if (payload.showLinePolylines) {
                 val dashPattern = listOf(Dash(14f), Gap(10f))
-                val railDashPattern = listOf(Dash(16f), Gap(16f))
+                // Dash 6x / gap 3x the band width, in px.
+                val railDashPattern = listOf(
+                    Dash(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX * MapGeoJsonBuilder.RAIL_DASH_WIDTH_MULTIPLE),
+                    Gap(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX * MapGeoJsonBuilder.RAIL_GAP_WIDTH_MULTIPLE),
+                )
                 for (seg in payload.lineSegments) {
                     val pts = PolylineCodec.decode(seg.encodedCoords)
                         .filter { it.lat.isFinite() && it.lng.isFinite() && it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }
@@ -346,26 +352,27 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                             ),
                         )
                         seg.lineKind == LineKind.JR || seg.lineKind == LineKind.SHINKANSEN -> {
+                            val rail = MapGeoJsonBuilder.resolveRailColors(
+                                seg.lineKind, payload.isDarkTheme,
+                            )!!
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(Color.parseColor(MapGeoJsonBuilder.RAIL_OUTLINE_HEX))
+                                        .color(Color.parseColor(rail.outlineHex))
                                         .width(MapGeoJsonBuilder.GOOGLE_RAIL_OUTLINE_WIDTH_PX),
                                 ),
                             )
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(Color.parseColor(MapGeoJsonBuilder.RAIL_CASING_HEX))
+                                        .color(Color.parseColor(rail.bandHex))
                                         .width(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX),
                                 ),
                             )
-                            // Dash colour is the only JR/Shinkansen
-                            // difference: black vs green via resolveLineColor.
                             lineObjects.add(
                                 gMap.addPolyline(
                                     PolylineOptions().addAll(latLngs)
-                                        .color(color)
+                                        .color(Color.parseColor(rail.dashHex))
                                         .width(MapGeoJsonBuilder.GOOGLE_RAIL_BAND_WIDTH_PX)
                                         .pattern(railDashPattern),
                                 ),
@@ -382,22 +389,53 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
             }
         }
 
-        // 3. Voronoi cells: accessed fill (boundary-emphasis scheme) plus
-        // nearest/selected tint or boundary, resolved by the shared
-        // VoronoiCellStyleResolver so both engines agree.
+        // 3. Dual Voronoi cells. The non-judgment diagram is added first
+        // (plain boundaries in its configured colour); the judgment
+        // diagram goes on top and alone carries the accessed fill and
+        // nearest/selected emphasis (boundary-emphasis scheme, resolved
+        // by the shared VoronoiCellStyleResolver so both engines agree).
+        // The judgment diagram also renders fill-only when the accessed
+        // fill is on even if its boundary toggle is off.
         if (diff.voronoi) {
             voronoiObjects.forEach { it.remove() }
             voronoiObjects.clear()
-            val cellsVisible = payload.showVoronoi || payload.voronoiAccessedFillEnabled
-            if (cellsVisible) {
-                for (cell in payload.voronoiCells) {
+            val kinds = listOf(
+                VoronoiDiagramKind.GAME_SPEC,
+                VoronoiDiagramKind.REAL_DISTANCE,
+            ).sortedBy { it == payload.voronoiJudgmentKind }
+            for (kind in kinds) {
+                val isJudgment = kind == payload.voronoiJudgmentKind
+                val showBoundary = payload.showVoronoi && when (kind) {
+                    VoronoiDiagramKind.GAME_SPEC -> payload.voronoiShowGameSpec
+                    VoronoiDiagramKind.REAL_DISTANCE -> payload.voronoiShowRealDistance
+                }
+                if (!showBoundary && !(isJudgment && payload.voronoiAccessedFillEnabled)) {
+                    continue
+                }
+                val cells = when (kind) {
+                    VoronoiDiagramKind.GAME_SPEC -> payload.effectiveGameVoronoiCells
+                    VoronoiDiagramKind.REAL_DISTANCE -> payload.effectiveRealVoronoiCells
+                }
+                val boundaryHex = when (kind) {
+                    VoronoiDiagramKind.GAME_SPEC -> payload.voronoiGameColorHex
+                    VoronoiDiagramKind.REAL_DISTANCE -> payload.voronoiRealColorHex
+                }
+                val boundaryRgb = if (Regex("^#[0-9A-Fa-f]{6}$").matches(boundaryHex)) {
+                    Color.parseColor(boundaryHex)
+                } else {
+                    Color.parseColor("#607D8B")
+                }
+                val normalStroke = Color.argb(
+                    153, Color.red(boundaryRgb), Color.green(boundaryRgb), Color.blue(boundaryRgb),
+                )
+                for (cell in cells) {
                     if (cell.polygon.size < 3 || cell.polygon.any { !it.lat.isFinite() || !it.lng.isFinite() }) continue
                     val style = VoronoiCellStyleResolver.resolve(
                         cell = cell,
-                        nearestStationId = payload.nearestStationId,
-                        selectedStationId = payload.selectedStationId,
-                        accessedStationIds = payload.accessedStationIds,
-                        accessedFillEnabled = payload.voronoiAccessedFillEnabled,
+                        nearestStationId = if (isJudgment) payload.nearestStationId else null,
+                        selectedStationId = if (isJudgment) payload.selectedStationId else null,
+                        accessedStationIds = if (isJudgment) payload.accessedStationIds else emptySet(),
+                        accessedFillEnabled = isJudgment && payload.voronoiAccessedFillEnabled,
                         accessedFillColorHex = payload.voronoiAccessedFillColorHex,
                         accessedFillOpacity = payload.voronoiAccessedFillOpacity,
                     )
@@ -412,8 +450,8 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                         VoronoiBoundaryRole.SELECTED -> Color.parseColor("#00ACC1") to 6f
                         VoronoiBoundaryRole.NEAREST -> Color.parseColor("#FF6F00") to 6f
                         VoronoiBoundaryRole.NONE ->
-                            if (payload.showVoronoi) {
-                                Color.argb(153, 96, 125, 139) to 2.5f
+                            if (showBoundary) {
+                                normalStroke to 2.5f
                             } else {
                                 Color.TRANSPARENT to 0f
                             }
@@ -533,8 +571,8 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                                 .center(center)
                                 .radius(radiusMeters * style.centerDotRadiusScale)
                                 .fillColor(centerDotArgb.toInt())
-                                .strokeColor(Color.TRANSPARENT)
-                                .strokeWidth(0f),
+                                .strokeColor(Color.WHITE)
+                                .strokeWidth(2f),
                         ),
                     )
                 }

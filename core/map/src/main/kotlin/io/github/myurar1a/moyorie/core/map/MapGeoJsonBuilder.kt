@@ -19,22 +19,66 @@ object MapGeoJsonBuilder {
     const val EMPTY_COLLECTION = """{"type":"FeatureCollection","features":[]}"""
 
     /**
-     * JR and Shinkansen share one railway map symbol — dark outline, white
-     * band, coloured dashes on top — and differ only in dash colour (JR
-     * black, Shinkansen green). The outline/band colours are therefore
-     * common to both; the dash colour travels in the GeoJSON `color`
-     * property / [resolveLineColor].
+     * JR and Shinkansen share one railway map symbol — black outline, band,
+     * coloured dashes on top — with band/dash colours switching by
+     * (kind x light/dark):
+     *
+     * | kind       | theme | band      | dash      |
+     * |------------|-------|-----------|-----------|
+     * | JR         | light | `#DEE2E6` | `#A0A0A0` |
+     * | Shinkansen | light | `#FFFFFF` | `#118CA1` |
+     * | JR         | dark  | `#8FA1AB` | `#161616` |
+     * | Shinkansen | dark  | `#0F778A` | `#161616` |
+     *
+     * The outline is always black. All three railway layers are opaque.
+     * Dash length is 6x and gap 3x the band width (MapLibre
+     * `lineDasharray [6, 3]`, whose units are line-width multiples; Google
+     * Dash/Gap in px = band width px x 6 / x 3).
      */
-    const val JR_LINE_HEX = "#212121"
-    const val RAIL_CASING_HEX = "#FFFFFF"
-    const val RAIL_OUTLINE_HEX = "#424242"
-    const val SHINKANSEN_LINE_HEX = "#2E7D32"
-    const val SHINKANSEN_LINE_DARK_HEX = "#66BB6A"
+    const val RAIL_OUTLINE_HEX = "#000000"
+    const val JR_BAND_LIGHT_HEX = "#DEE2E6"
+    const val JR_DASH_LIGHT_HEX = "#A0A0A0"
+    const val JR_BAND_DARK_HEX = "#8FA1AB"
+    const val JR_DASH_DARK_HEX = "#161616"
+    const val SHINKANSEN_BAND_LIGHT_HEX = "#FFFFFF"
+    const val SHINKANSEN_DASH_LIGHT_HEX = "#118CA1"
+    const val SHINKANSEN_BAND_DARK_HEX = "#0F778A"
+    const val SHINKANSEN_DASH_DARK_HEX = "#161616"
+
+    /** Dash / gap length as multiples of the band (dash layer) width. */
+    const val RAIL_DASH_WIDTH_MULTIPLE = 6f
+    const val RAIL_GAP_WIDTH_MULTIPLE = 3f
+
+    /** Colours of the three railway layers for one (kind, theme) pair. */
+    data class RailLineColors(
+        val outlineHex: String,
+        val bandHex: String,
+        val dashHex: String,
+    )
+
+    /**
+     * Railway symbol colours for [kind], or null for [LineKind.OTHER]
+     * (ordinary solid line in its own colour). Extra (closed) lines are
+     * handled by the caller and never reach the railway symbol.
+     */
+    fun resolveRailColors(kind: LineKind, isDarkTheme: Boolean): RailLineColors? = when (kind) {
+        LineKind.JR -> RailLineColors(
+            outlineHex = RAIL_OUTLINE_HEX,
+            bandHex = if (isDarkTheme) JR_BAND_DARK_HEX else JR_BAND_LIGHT_HEX,
+            dashHex = if (isDarkTheme) JR_DASH_DARK_HEX else JR_DASH_LIGHT_HEX,
+        )
+        LineKind.SHINKANSEN -> RailLineColors(
+            outlineHex = RAIL_OUTLINE_HEX,
+            bandHex = if (isDarkTheme) SHINKANSEN_BAND_DARK_HEX else SHINKANSEN_BAND_LIGHT_HEX,
+            dashHex = if (isDarkTheme) SHINKANSEN_DASH_DARK_HEX else SHINKANSEN_DASH_LIGHT_HEX,
+        )
+        LineKind.OTHER -> null
+    }
 
     /**
      * Line widths. The JR/Shinkansen symbol's total width (its outline) is
-     * only ~1.2–1.35x an ordinary line, so it reads as a railway symbol
-     * without dominating the map; the white band and the dashes share the
+     * only ~1.2-1.35x an ordinary line, so it reads as a railway symbol
+     * without dominating the map; the band and the dashes share the
      * narrower width inside it.
      */
     const val MAPLIBRE_OTHER_LINE_WIDTH = 3.0f
@@ -51,18 +95,22 @@ object MapGeoJsonBuilder {
     }
 
     /**
-     * Dash/line colour by kind: JR and Shinkansen both render as the
-     * outline + white band + dashes railway symbol (drawn by the
-     * renderers), differing only in dash colour — JR black, Shinkansen
-     * green. Everything else keeps its line colour. Extra (closed) lines
-     * stay grey regardless of kind, per docs/04.
+     * Dash/line colour by kind: for JR/Shinkansen this is the dash colour
+     * of the railway symbol (see [resolveRailColors] for band/outline).
+     * Everything else keeps its line colour. Extra (closed) lines stay
+     * grey regardless of kind, per docs/04.
      */
     fun resolveLineColor(segment: MapLineSegment, isDarkTheme: Boolean): String = when {
         segment.isExtra -> resolveLineColor(segment.colorHex, isDarkTheme, isExtra = true)
-        segment.lineKind == LineKind.JR -> JR_LINE_HEX
-        segment.lineKind == LineKind.SHINKANSEN ->
-            if (isDarkTheme) SHINKANSEN_LINE_DARK_HEX else SHINKANSEN_LINE_HEX
-        else -> resolveLineColor(segment.colorHex, isDarkTheme, isExtra = false)
+        else -> resolveRailColors(segment.lineKind, isDarkTheme)?.dashHex
+            ?: resolveLineColor(segment.colorHex, isDarkTheme, isExtra = false)
+    }
+
+    /** Band colour by kind; ordinary/extra lines repeat their line colour. */
+    fun resolveBandColor(segment: MapLineSegment, isDarkTheme: Boolean): String = when {
+        segment.isExtra -> resolveLineColor(segment, isDarkTheme)
+        else -> resolveRailColors(segment.lineKind, isDarkTheme)?.bandHex
+            ?: resolveLineColor(segment, isDarkTheme)
     }
 
     fun buildLinesGeoJson(
@@ -81,7 +129,8 @@ object MapGeoJsonBuilder {
                 if (!first) append(',')
                 first = false
                 val color = resolveLineColor(seg, isDarkTheme)
-                append("""{"type":"Feature","properties":{"lineId":"${esc(seg.lineId)}","color":"${esc(color)}","kind":"${seg.lineKind.name}"},"geometry":{"type":"LineString","coordinates":[""")
+                val bandColor = resolveBandColor(seg, isDarkTheme)
+                append("""{"type":"Feature","properties":{"lineId":"${esc(seg.lineId)}","color":"${esc(color)}","bandColor":"${esc(bandColor)}","outlineColor":"$RAIL_OUTLINE_HEX","kind":"${seg.lineKind.name}"},"geometry":{"type":"LineString","coordinates":[""")
                 appendCoords(points)
                 append("]}}")
             }
@@ -98,7 +147,11 @@ object MapGeoJsonBuilder {
      * thick orange/cyan boundary instead (boundary-emphasis scheme).
      * [showBoundary] controls the normal cell borders; the nearest/selected
      * emphasis boundary is drawn even when borders are off, as long as cells
-     * exist (fill-only mode).
+     * exist (fill-only mode). [normalBoundaryColorHex] is the configured
+     * boundary colour for this diagram (game-spec / real-distance); invalid
+     * values fall back to the default grey-blue. Callers building the
+     * non-judgment diagram pass no nearest/selected/accessed input, so it
+     * renders as plain boundaries in that colour.
      */
     fun buildVoronoiGeoJson(
         cells: List<VoronoiCell>,
@@ -109,6 +162,7 @@ object MapGeoJsonBuilder {
         accessedFillColorHex: String = VoronoiCellStyleResolver.DEFAULT_ACCESSED_FILL_HEX,
         accessedFillOpacity: Float = 0.18f,
         showBoundary: Boolean = true,
+        normalBoundaryColorHex: String? = null,
     ): String {
         if (cells.isEmpty()) return EMPTY_COLLECTION
         return buildString {
@@ -133,7 +187,8 @@ object MapGeoJsonBuilder {
                 val boundaryColor = when (style.boundaryRole) {
                     VoronoiBoundaryRole.SELECTED -> "#00ACC1"
                     VoronoiBoundaryRole.NEAREST -> "#FF6F00"
-                    VoronoiBoundaryRole.NONE -> "#607D8B"
+                    VoronoiBoundaryRole.NONE -> normalBoundaryColorHex
+                        ?.takeIf { HEX_COLOR_REGEX.matches(it) } ?: "#607D8B"
                 }
                 val boundaryWidth = when (style.boundaryRole) {
                     VoronoiBoundaryRole.SELECTED, VoronoiBoundaryRole.NEAREST -> 3.0
@@ -233,6 +288,7 @@ object MapGeoJsonBuilder {
         selected = pin.isSelected,
         deleted = pin.isDeleted,
         outlineEnabled = outlineEnabled,
+        newStationState = pin.newStationState,
     )
 
     /** Base pin radius in MapLibre circle units, before [StationPinStyle.radiusScale]. */
@@ -269,12 +325,13 @@ object MapGeoJsonBuilder {
                 val centerDotColor = style.centerDotArgb?.let { argbToHex(it) } ?: "#000000"
                 val centerDotAlpha = if (style.centerDotArgb != null) 1.0 else 0.0
                 val centerDotRadius = radius * style.centerDotRadiusScale
+                val centerDotStrokeWidth = if (style.centerDotArgb != null) 1.0 else 0.0
                 append(
                     """{"type":"Feature","properties":{"stationId":"${esc(pin.stationId)}","kind":"${pin.kind.name}",""" +
                         """"color":"${argbToHex(style.fillArgb)}","alpha":${style.alpha.coerceIn(0f, 1f)},""" +
                         """"stroke":"${argbToHex(style.strokeArgb)}","strokeWidth":${style.strokeWidthPx},""" +
                         """"radius":$radius,"ringColor":"$ringColor","ringAlpha":$ringAlpha,"ringRadius":$ringRadius,""" +
-                        """"centerDotColor":"$centerDotColor","centerDotAlpha":$centerDotAlpha,"centerDotRadius":$centerDotRadius},""" +
+                        """"centerDotColor":"$centerDotColor","centerDotAlpha":$centerDotAlpha,"centerDotRadius":$centerDotRadius,"centerDotStrokeWidth":$centerDotStrokeWidth},""" +
                         """"geometry":{"type":"Point","coordinates":[${pin.lng},${pin.lat}]}}""",
                 )
             }

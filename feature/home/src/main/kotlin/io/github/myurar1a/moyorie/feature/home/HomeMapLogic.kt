@@ -1,7 +1,12 @@
 package io.github.myurar1a.moyorie.feature.home
 
+import io.github.myurar1a.moyorie.core.map.MapCameraState
 import io.github.myurar1a.moyorie.core.map.MapStationPin
 import io.github.myurar1a.moyorie.core.map.StationPinKind
+import io.github.myurar1a.moyorie.core.model.AccessFacts
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
+import io.github.myurar1a.moyorie.core.model.NewStationState
+import io.github.myurar1a.moyorie.core.model.TrackingState
 import kotlin.math.hypot
 
 /**
@@ -162,4 +167,91 @@ object HomeMapLogic {
         if (ageMs < 0L || ageMs > ONE_SHOT_LAST_KNOWN_MAX_AGE_MS) return null
         return (ageMs / 60_000L).toInt()
     }
+
+    // --- Current-location follow (UX round 3) ---
+
+    /**
+     * Merges a renderer "camera came to rest" report into the current
+     * camera. While following, the report's target is stale (it echoes
+     * where the animation started, or the pre-fix centre), so accepting
+     * it would overwrite the follow target and the map would lag one fix
+     * behind / snap back. Keep the follow target and take only
+     * zoom/bearing from the report; follow mode itself is only ended by
+     * a real user drag ([onUserCameraGesture] in the ViewModel), never
+     * by a camera report or by tapping the my-location button again.
+     */
+    fun mergeCameraReport(current: MapCameraState, reported: MapCameraState): MapCameraState =
+        if (current.followUser) {
+            reported.copy(
+                lat = current.lat,
+                lng = current.lng,
+                followUser = true,
+            )
+        } else {
+            reported.copy(followUser = false)
+        }
+
+    /** Tracking start (Stopped/Paused -> Running) auto-enables follow. */
+    fun shouldAutoFollowOnTrackingStart(
+        previous: TrackingState?,
+        current: TrackingState,
+    ): Boolean = current == TrackingState.Running && previous != TrackingState.Running
+
+    // --- New-station classification / pin centre dot (UX round 3) ---
+
+    /**
+     * Classification for every accessed station, keyed by station id.
+     * Stations absent from the map have never been accessed and are
+     * [NewStationState.RED_CANDIDATE]; see [newStationStateFor]. The map
+     * is distributed ahead of time (not just for the nearest station) so
+     * pin dots and badges can be drawn for every visible station.
+     */
+    fun classifyAccesses(
+        accesses: List<Pair<String, AccessFacts>>,
+        nowMs: Long,
+    ): Map<String, NewStationState> = accesses.associate { (stationId, facts) ->
+        stationId to NewStationClassifier.stateAt(facts, nowMs)
+    }
+
+    fun newStationStateFor(
+        states: Map<String, NewStationState>,
+        stationId: String,
+    ): NewStationState = states[stationId] ?: NewStationState.RED_CANDIDATE
+
+    /**
+     * Pin centre-dot colour (0xAARRGGBB) per classification, or null for
+     * no dot. Red-new candidates get no dot (the unaccessed pin already
+     * says it); yellow-new = yellow, today-new = brown, accessed this
+     * month (today / unknown date) = white. Dots are drawn with a thin
+     * white edge by the renderer. NOTE: the renderer side
+     * (core/map + StationPinStyleResolver) does not consume this yet;
+     * it needs a per-pin state field — see the round-3 report.
+     */
+    fun centerDotArgb(state: NewStationState): Long? = when (state) {
+        NewStationState.RED_CANDIDATE -> null
+        NewStationState.YELLOW_CANDIDATE -> 0xFFF9A825L
+        NewStationState.TODAY_CANDIDATE -> 0xFF6D4C41L
+        NewStationState.ACCESSED_TODAY,
+        NewStationState.ACCESSED_UNKNOWN_DATE -> 0xFFFFFFFFL
+    }
+
+    /** Thin white edge around the centre dot. */
+    const val CENTER_DOT_EDGE_ARGB: Long = 0xFFFFFFFFL
+
+    /** Badge background colour (0xAARRGGBB) matching the dot encoding. */
+    fun badgeArgb(state: NewStationState): Long = when (state) {
+        NewStationState.RED_CANDIDATE -> 0xFFC62828L
+        NewStationState.YELLOW_CANDIDATE -> 0xFFF9A825L
+        NewStationState.TODAY_CANDIDATE -> 0xFF6D4C41L
+        NewStationState.ACCESSED_TODAY,
+        NewStationState.ACCESSED_UNKNOWN_DATE -> 0xFF616161L
+    }
+
+    /** "yyyy-MM-dd" (Asia/Tokyo) — part of the pin memo key so dots and
+     * badges roll over at midnight / month start without a data change. */
+    fun classificationDateKey(nowMs: Long): String =
+        NewStationClassifier.todayKey(nowMs).toString()
+
+    /** Shown wherever red/yellow/today badges or dots appear. */
+    const val NEW_STATION_ESTIMATE_NOTE = "赤新・黄新・今日新はmoyorieの記録に基づく推定です"
 }

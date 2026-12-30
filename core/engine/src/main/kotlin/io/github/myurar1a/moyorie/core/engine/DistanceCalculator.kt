@@ -14,17 +14,64 @@ interface DistanceCalculator {
 }
 
 object DistanceCalculators {
+    val ekimemoGame: DistanceCalculator = EkimemoGameDistanceCalculator
     val simpleApprox: DistanceCalculator = SimpleApproxDistanceCalculator
     val geodesic: DistanceCalculator = GeodesicDistanceCalculator
 
-    fun forMode(mode: DistanceMode): DistanceCalculator = when (mode) {
-        DistanceMode.SIMPLE_APPROX -> simpleApprox
+    /**
+     * Calculator for nearest-station judgment / ordering. Game-spec mode
+     * (including legacy [DistanceMode.SIMPLE_APPROX], see
+     * [DistanceMode.effective]) judges by raw lat/lng Euclidean distance;
+     * precise mode judges by real (Vincenty) distance.
+     */
+    fun judgmentForMode(mode: DistanceMode): DistanceCalculator = when (mode.effective) {
+        DistanceMode.EKIMEMO_GAME -> ekimemoGame
         DistanceMode.GEODESIC_VINCENTY -> geodesic
+        // Unreachable: effective never returns SIMPLE_APPROX.
+        DistanceMode.SIMPLE_APPROX -> ekimemoGame
+    }
+
+    /**
+     * Calculator for real distance: display, radius filters and
+     * notifications. Game-spec mode displays the simple approximation;
+     * precise mode displays Vincenty (identical to judgment there).
+     */
+    fun realDistanceForMode(mode: DistanceMode): DistanceCalculator = when (mode.effective) {
+        DistanceMode.EKIMEMO_GAME -> simpleApprox
+        DistanceMode.GEODESIC_VINCENTY -> geodesic
+        DistanceMode.SIMPLE_APPROX -> simpleApprox
+    }
+
+    /** Judgment calculator; kept for existing callers. See [judgmentForMode]. */
+    fun forMode(mode: DistanceMode): DistanceCalculator = judgmentForMode(mode)
+}
+
+/**
+ * Ekimemo game-spec distance: Euclidean distance on raw latitude/longitude
+ * with NO cos(latitude) correction,
+ * `d = R * hypot(deltaLatRad, deltaLngRad)` with `R = 6,371,000 m`.
+ *
+ * East-west separations are therefore inflated by `1 / cos(phi)` relative to
+ * real distance (about 1.23x at Tokyo's latitude), which is exactly how the
+ * game picks the nearest station. The result is a judgment metric only; it
+ * must never be shown to the user as a real distance.
+ */
+object EkimemoGameDistanceCalculator : DistanceCalculator {
+    private const val EARTH_RADIUS_M = 6_371_000.0
+    private const val DEG_TO_RAD = PI / 180.0
+
+    override fun distanceMeters(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
+        if (lat1 == lat2 && lng1 == lng2) return 0.0
+        val dLatRad = (lat2 - lat1) * DEG_TO_RAD
+        val dLngRad = (lng2 - lng1) * DEG_TO_RAD
+        return EARTH_RADIUS_M * hypot(dLatRad, dLngRad)
     }
 }
 
 /**
- * Fast planar equirectangular approximation using mid-latitude cosine correction.
+ * Fast planar equirectangular approximation using mid-latitude cosine
+ * correction. This is the *real* distance shown in game-spec mode; it is
+ * not the game judgment metric (see [EkimemoGameDistanceCalculator]).
  */
 object SimpleApproxDistanceCalculator : DistanceCalculator {
     private const val EARTH_RADIUS_M = 6_371_000.0

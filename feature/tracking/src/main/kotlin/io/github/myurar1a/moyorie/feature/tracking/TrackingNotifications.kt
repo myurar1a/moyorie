@@ -12,6 +12,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
+import io.github.myurar1a.moyorie.core.model.NewStationState
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import kotlin.math.roundToInt
 
@@ -79,9 +81,15 @@ object TrackingNotifications {
         nearest: NearbyStation?,
         isAudioHardeningRestricted: Boolean,
         errorMessage: String? = null,
+        // Latest classification of [nearest] (赤新/黄新/今日新/済 badge);
+        // null when unknown (e.g. restored snapshot before the first fix).
+        newStationState: NewStationState? = null,
     ): Notification {
         val title = when (state) {
-            TrackingState.Running -> nearest?.let { "最寄り: ${it.station.name}" } ?: "測位中..."
+            TrackingState.Running -> nearest?.let {
+                val badge = newStationState?.let(NewStationClassifier::badgeLabel)
+                if (badge != null) "最寄り: ${it.station.name}（$badge）" else "最寄り: ${it.station.name}"
+            } ?: "測位中..."
             TrackingState.Paused -> "一時停止中"
             TrackingState.Stopped -> "停止中"
         }
@@ -89,7 +97,7 @@ object TrackingNotifications {
             // A dead location stream must be visible on the ongoing
             // notification, not only in UI state.
             TrackingState.Running -> errorMessage ?: nearest?.let {
-                val dist = formatDistance(it.distanceMeters)
+                val dist = formatDistance(it.displayDistanceMeters)
                 val suffix = if (isAudioHardeningRestricted) "（音声制限中）" else ""
                 "${it.station.primaryLineName} / $dist$suffix"
             } ?: "現在地を取得しています"
@@ -134,18 +142,19 @@ object TrackingNotifications {
         isAccessed: Boolean,
         distinctAccessNotification: Boolean,
         silent: Boolean,
+        // Pre-record classification for the 赤新/黄新/今日新/済 badge. The
+        // caller classifies from access facts taken before any auto-fill
+        // this fix performed, so a just-recorded red station still badges
+        // 赤新. Null falls back to the accessed/unaccessed wording.
+        newStationState: NewStationState? = null,
     ) {
         if (!canPostNotifications(context)) return
-        val channelId = if (!isAccessed || !distinctAccessNotification) {
-            CHANNEL_UNACCESSED
-        } else {
-            CHANNEL_ACCESSED
-        }
-        val badge = if (isAccessed) "アクセス済" else "未アクセス"
+        val channelId = stationChannelId(isAccessed, distinctAccessNotification, newStationState)
+        val badge = badgeLabel(isAccessed, newStationState)
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("${nearest.station.name}（$badge）")
-            .setContentText("${nearest.station.primaryLineName} / ${formatDistance(nearest.distanceMeters)}")
+            .setContentText("${nearest.station.primaryLineName} / ${formatDistance(nearest.displayDistanceMeters)}")
             .setAutoCancel(true)
             .setSilent(silent)
             .apply { appContentIntent(context)?.let { setContentIntent(it) } }
@@ -169,18 +178,18 @@ object TrackingNotifications {
         distinctAccessNotification: Boolean,
         silent: Boolean,
         elapsedMinutes: Long,
+        // Classification re-evaluated at timer fire time (month/day
+        // boundary crossed while staying badges 黄新/今日新).
+        newStationState: NewStationState? = null,
     ) {
         if (!canPostNotifications(context)) return
-        val channelId = if (!isAccessed || !distinctAccessNotification) {
-            CHANNEL_UNACCESSED
-        } else {
-            CHANNEL_ACCESSED
-        }
+        val channelId = stationChannelId(isAccessed, distinctAccessNotification, newStationState)
+        val badge = badgeLabel(isAccessed, newStationState)
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("${nearest.station.name}（再通知）")
+            .setContentTitle("${nearest.station.name}（再通知・$badge）")
             .setContentText(
-                "${nearest.station.primaryLineName} / ${formatDistance(nearest.distanceMeters)}" +
+                "${nearest.station.primaryLineName} / ${formatDistance(nearest.displayDistanceMeters)}" +
                     "・最寄駅になってから約${elapsedMinutes.coerceAtLeast(1L)}分",
             )
             .setAutoCancel(true)
@@ -195,12 +204,19 @@ object TrackingNotifications {
         nearest: NearbyStation,
         effectiveRadiusMeters: Int,
         silent: Boolean,
+        newStationState: NewStationState? = null,
     ) {
         if (!canPostNotifications(context)) return
+        val badge = newStationState?.let(NewStationClassifier::badgeLabel)
+        val title = if (badge != null) {
+            "指定駅接近: ${nearest.station.name}（$badge）"
+        } else {
+            "指定駅接近: ${nearest.station.name}"
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_TARGET_ALERT)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("指定駅接近: ${nearest.station.name}")
-            .setContentText("${nearest.station.primaryLineName} / 約${formatDistance(nearest.distanceMeters)}（通知半径 ${effectiveRadiusMeters}m）")
+            .setContentTitle(title)
+            .setContentText("${nearest.station.primaryLineName} / 約${formatDistance(nearest.displayDistanceMeters)}（通知半径 ${effectiveRadiusMeters}m）")
             .setAutoCancel(true)
             .setSilent(silent)
             .apply { appContentIntent(context)?.let { setContentIntent(it) } }
@@ -222,6 +238,33 @@ object TrackingNotifications {
             .apply { appContentIntent(context)?.let { setContentIntent(it) } }
             .build()
         notifySafely(context, NOTIFICATION_ID_SYSTEM, notification)
+    }
+
+    /** 赤新/黄新/今日新/済 badge, falling back to accessed wording. */
+    fun badgeLabel(isAccessed: Boolean, newStationState: NewStationState?): String =
+        newStationState?.let(NewStationClassifier::badgeLabel)
+            ?: if (isAccessed) "済" else "未アクセス"
+
+    /**
+     * Channel for a station notification. A new-station candidate
+     * (赤新/黄新/今日新) always uses the unaccessed (alerting) channel,
+     * even when this fix just auto-recorded it or it was accessed in a
+     * previous month; an already-accessed station uses the accessed
+     * channel only when distinct access notifications are enabled.
+     */
+    fun stationChannelId(
+        isAccessed: Boolean,
+        distinctAccessNotification: Boolean,
+        newStationState: NewStationState?,
+    ): String {
+        val isCandidate = newStationState == NewStationState.RED_CANDIDATE ||
+            newStationState == NewStationState.YELLOW_CANDIDATE ||
+            newStationState == NewStationState.TODAY_CANDIDATE
+        return if (isCandidate || !isAccessed || !distinctAccessNotification) {
+            CHANNEL_UNACCESSED
+        } else {
+            CHANNEL_ACCESSED
+        }
     }
 
     fun canPostNotifications(context: Context): Boolean =

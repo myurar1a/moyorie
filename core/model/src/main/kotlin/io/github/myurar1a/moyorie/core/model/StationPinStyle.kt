@@ -65,6 +65,15 @@ object StationPinStyleResolver {
     /** White centre dot marking an accessed station in attribute mode. */
     const val COLOR_CENTER_DOT: Long = 0xFFFFFFFF
 
+    /** Yellow centre dot: yellow-new candidate (not accessed this month). */
+    const val COLOR_CENTER_DOT_YELLOW: Long = 0xFFF9A825
+
+    /** Brown centre dot: today-new candidate (accessed this month, not today). */
+    const val COLOR_CENTER_DOT_TODAY: Long = 0xFF6D4C41
+
+    /** Thin white edge around the centre dot for contrast on attr fills. */
+    const val COLOR_CENTER_DOT_EDGE: Long = 0xFFFFFFFF
+
     /** Centre-dot radius as a fraction of the pin radius. */
     const val CENTER_DOT_RADIUS_SCALE: Float = 0.42f
 
@@ -77,13 +86,24 @@ object StationPinStyleResolver {
         selected: Boolean,
         deleted: Boolean,
         outlineEnabled: Boolean,
+        newStationState: NewStationState? = null,
     ): StationPinStyle {
-        // Accessed mark for attribute mode; kept even when the
-        // nearest/selected fill overrides the attribute colour.
+        // New-station centre dot for attribute mode; kept even when the
+        // nearest/selected fill overrides the attribute colour. Red
+        // candidates (never accessed) get no dot; yellow/today candidates
+        // get yellow/brown dots; accessed today (or unknown date) white.
+        // Without classification data, fall back to the accessed white dot.
         val centerDot = if (
-            mode == StationPinColorMode.EKIMEMO_ATTR && outlineEnabled && accessed && !deleted
+            mode == StationPinColorMode.EKIMEMO_ATTR && outlineEnabled && !deleted
         ) {
-            COLOR_CENTER_DOT
+            when (newStationState) {
+                NewStationState.RED_CANDIDATE -> null
+                NewStationState.YELLOW_CANDIDATE -> COLOR_CENTER_DOT_YELLOW
+                NewStationState.TODAY_CANDIDATE -> COLOR_CENTER_DOT_TODAY
+                NewStationState.ACCESSED_TODAY,
+                NewStationState.ACCESSED_UNKNOWN_DATE -> COLOR_CENTER_DOT
+                null -> if (accessed) COLOR_CENTER_DOT else null
+            }
         } else {
             null
         }

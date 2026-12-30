@@ -1,5 +1,6 @@
 package io.github.myurar1a.moyorie.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -54,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +95,8 @@ import io.github.myurar1a.moyorie.core.model.BoundingBox
 import io.github.myurar1a.moyorie.core.model.EkimemoAttr
 import io.github.myurar1a.moyorie.core.model.MapEngine
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
+import io.github.myurar1a.moyorie.core.model.NewStationState
 import io.github.myurar1a.moyorie.core.model.Station
 import io.github.myurar1a.moyorie.core.model.StationPinColorMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
@@ -112,7 +116,6 @@ fun HomeScreen(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onToggleLines: () -> Unit,
-    onToggleVoronoi: () -> Unit,
     onToggleDistanceCircles: () -> Unit,
     onSetMapEngine: (MapEngine) -> Unit,
     onToggleShowArchived: () -> Unit,
@@ -151,6 +154,13 @@ fun HomeScreen(
     onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
     onSetZoomButtonsVisible: (Boolean) -> Unit = {},
     onDismissOneShot: () -> Unit = {},
+    onRecordManualAccess: (Station) -> Unit = {},
+    onSetVoronoiShowGameSpec: (Boolean) -> Unit = {},
+    onSetVoronoiShowRealDistance: (Boolean) -> Unit = {},
+    onSetVoronoiGameColor: (String) -> Unit = {},
+    onSetVoronoiRealColor: (String) -> Unit = {},
+    /** Increment to open the station search sheet (fullscreen menu on other tabs). */
+    searchSheetRequestNonce: Int = 0,
 ) {
     HomeScreenContent(
         uiState = uiState,
@@ -179,7 +189,6 @@ fun HomeScreen(
         onResume = onResume,
         onStop = onStop,
         onToggleLines = onToggleLines,
-        onToggleVoronoi = onToggleVoronoi,
         onToggleDistanceCircles = onToggleDistanceCircles,
         onSetMapEngine = onSetMapEngine,
         onToggleShowArchived = onToggleShowArchived,
@@ -209,6 +218,12 @@ fun HomeScreen(
         onSetAccessedFillColor = onSetAccessedFillColor,
         onSetZoomButtonsVisible = onSetZoomButtonsVisible,
         onDismissOneShot = onDismissOneShot,
+        onRecordManualAccess = onRecordManualAccess,
+        onSetVoronoiShowGameSpec = onSetVoronoiShowGameSpec,
+        onSetVoronoiShowRealDistance = onSetVoronoiShowRealDistance,
+        onSetVoronoiGameColor = onSetVoronoiGameColor,
+        onSetVoronoiRealColor = onSetVoronoiRealColor,
+        searchSheetRequestNonce = searchSheetRequestNonce,
         modifier = modifier,
     )
 }
@@ -223,7 +238,6 @@ fun HomeScreenContent(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onToggleLines: () -> Unit,
-    onToggleVoronoi: () -> Unit,
     onToggleDistanceCircles: () -> Unit,
     onSetMapEngine: (MapEngine) -> Unit,
     onToggleShowArchived: () -> Unit,
@@ -253,6 +267,12 @@ fun HomeScreenContent(
     onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
     onSetZoomButtonsVisible: (Boolean) -> Unit = {},
     onDismissOneShot: () -> Unit = {},
+    onRecordManualAccess: (Station) -> Unit = {},
+    onSetVoronoiShowGameSpec: (Boolean) -> Unit = {},
+    onSetVoronoiShowRealDistance: (Boolean) -> Unit = {},
+    onSetVoronoiGameColor: (String) -> Unit = {},
+    onSetVoronoiRealColor: (String) -> Unit = {},
+    searchSheetRequestNonce: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     var showLayersSheet by rememberSaveable { mutableStateOf(false) }
@@ -260,6 +280,15 @@ fun HomeScreenContent(
     var showFullscreenMenu by rememberSaveable { mutableStateOf(false) }
     var showPinColorModeSheet by rememberSaveable { mutableStateOf(false) }
     var showFillColorSheet by rememberSaveable { mutableStateOf(false) }
+    // Which Voronoi boundary colour sheet is open: "game" / "real" / null.
+    var voronoiColorSheetTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledSearchSheetRequestNonce by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(searchSheetRequestNonce) {
+        if (searchSheetRequestNonce > handledSearchSheetRequestNonce) {
+            handledSearchSheetRequestNonce = searchSheetRequestNonce
+            showSearchSheet = true
+        }
+    }
     // Station whose access record is pending removal confirmation.
     var pendingAccessRemoval by remember { mutableStateOf<Station?>(null) }
     val requestToggleAccess: (Station) -> Unit = { station ->
@@ -271,6 +300,29 @@ fun HomeScreenContent(
     }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    // Computed inside BoxWithConstraints (needs the container height);
+    // hoisted here because the menu sheet is composed outside it.
+    var exitPromotedToMenuTop by remember { mutableStateOf(false) }
+
+    // Back priority (UX round 3): sheet/dialog > settings detail >
+    // fullscreen exit > tab history. This handler is composed inside
+    // the NavHost, after the app-level fullscreen handler, so it wins
+    // while any sheet or dialog is open here.
+    BackHandler(
+        enabled = pendingAccessRemoval != null || showPinColorModeSheet ||
+            showFillColorSheet || voronoiColorSheetTarget != null ||
+            showSearchSheet || showLayersSheet || showFullscreenMenu,
+    ) {
+        when {
+            pendingAccessRemoval != null -> pendingAccessRemoval = null
+            showPinColorModeSheet -> showPinColorModeSheet = false
+            showFillColorSheet -> showFillColorSheet = false
+            voronoiColorSheetTarget != null -> voronoiColorSheetTarget = null
+            showSearchSheet -> showSearchSheet = false
+            showLayersSheet -> showLayersSheet = false
+            else -> showFullscreenMenu = false
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -392,6 +444,41 @@ fun HomeScreenContent(
                 }
             }
 
+            // Fullscreen staged button shrink/hide (42 -> 36 -> hide
+            // fullscreen, zoom, my-location). The menu button is never
+            // hidden; a hidden exit button promotes the exit action to
+            // the top of the menu sheet.
+            val fullscreenButtonDecision = if (isFullscreen) {
+                fun availableAt(sizeDp: Float): Float = outerMaxHeight.value -
+                    controlsTopPaddingDp -
+                    FullscreenButtonLayoutLogic.clusterHeightDp(topClusterButtonCount, sizeDp) -
+                    FullscreenButtonLayoutLogic.BUTTON_SPACING_DP - 20f
+                FullscreenButtonLayoutLogic.decide(
+                    availableHeightAt42Dp = availableAt(
+                        FullscreenButtonLayoutLogic.FULLSCREEN_BUTTON_SIZE_DP,
+                    ),
+                    availableHeightAt36Dp = availableAt(
+                        FullscreenButtonLayoutLogic.FULLSCREEN_BUTTON_SIZE_SMALL_DP,
+                    ),
+                    zoomButtonsVisible = uiState.settings.zoomButtonsVisible,
+                    hasFullscreenButton = isManualFullscreen,
+                    fullscreenButtonIsExit = isManualFullscreen,
+                )
+            } else {
+                null
+            }
+            val exitPromoted = isAutoOnlyFullscreen ||
+                fullscreenButtonDecision?.exitPromotedToMenuTop == true ||
+                (isManualFullscreen && !controlLayout.showBottomCluster)
+            SideEffect { exitPromotedToMenuTop = exitPromoted }
+            // In fullscreen the staged decision (not the drawer-collision
+            // logic) decides bottom-cluster visibility.
+            val effectiveControlLayout = if (isFullscreen) {
+                controlLayout.copy(showBottomCluster = true)
+            } else {
+                controlLayout
+            }
+
             if (isWideLandscape) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (!isFullscreen) {
@@ -431,6 +518,7 @@ fun HomeScreenContent(
                                         isTarget = selected.stationId in uiState.targetStationIds,
                                         onSelectCandidate = onSelectStation,
                                         onToggleAccess = { requestToggleAccess(selected) },
+                                        onRecordAccess = { onRecordManualAccess(selected) },
                                         onToggleTarget = { onToggleTarget(selected) },
                                         onClose = onClearSelection,
                                     )
@@ -442,6 +530,7 @@ fun HomeScreenContent(
                                 )
                                 NearbyStationList(
                                     stations = uiState.nearbyStations,
+                                    newStationStates = uiState.newStationStates,
                                     onClickStation = { onSelectStation(it.station) },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -468,7 +557,8 @@ fun HomeScreenContent(
                             uiState = uiState,
                             isFullscreen = isFullscreen,
                             isManualFullscreen = isManualFullscreen,
-                            layout = controlLayout,
+                            layout = effectiveControlLayout,
+                            buttonDecision = fullscreenButtonDecision,
                             onResetNorth = onResetNorth,
                             onOpenLayers = { showLayersSheet = true },
                             onOpenMenu = { showFullscreenMenu = true },
@@ -533,7 +623,8 @@ fun HomeScreenContent(
                         uiState = uiState,
                         isFullscreen = isFullscreen,
                         isManualFullscreen = isManualFullscreen,
-                        layout = controlLayout,
+                        layout = effectiveControlLayout,
+                        buttonDecision = fullscreenButtonDecision,
                         onResetNorth = onResetNorth,
                         onOpenLayers = { showLayersSheet = true },
                         onOpenMenu = { showFullscreenMenu = true },
@@ -557,6 +648,7 @@ fun HomeScreenContent(
                             isTarget = selected.stationId in uiState.targetStationIds,
                             onSelectCandidate = onSelectStation,
                             onToggleAccess = { requestToggleAccess(selected) },
+                            onRecordAccess = { onRecordManualAccess(selected) },
                             onToggleTarget = { onToggleTarget(selected) },
                             onClose = onClearSelection,
                             modifier = Modifier
@@ -644,7 +736,7 @@ fun HomeScreenContent(
                                     uiState.nearbyStations.firstOrNull()?.let { first ->
                                         Text(
                                             text = "${first.station.name}（${first.station.primaryLineName}） / " +
-                                                TrackingNotifications.formatDistance(first.distanceMeters),
+                                                TrackingNotifications.formatDistance(first.displayDistanceMeters),
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -660,6 +752,7 @@ fun HomeScreenContent(
                                 }
                                 NearbyStationList(
                                     stations = uiState.nearbyStations,
+                                    newStationStates = uiState.newStationStates,
                                     onClickStation = { onSelectStation(it.station) },
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -741,43 +834,42 @@ fun HomeScreenContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("メニュー", style = MaterialTheme.typography.titleMedium)
-                // Auto fullscreen (multi-window) has no bottom-cluster exit
-                // button, so exiting is the very first menu item. Manual
-                // fullscreen keeps it in the last group instead; its exit
-                // button sits in the bottom cluster as usual.
-                if (isAutoOnlyFullscreen) {
-                    MenuChipGroup(
-                        title = "解除",
-                        chips = listOf<Pair<String, () -> Unit>>(
-                            "フルスクリーンを解除" to {
-                                showFullscreenMenu = false
-                                onExitFullscreen()
-                            },
-                        ),
-                    )
-                    HorizontalDivider()
+                // Icon + label tile grid. When the bottom exit button is
+                // hidden (auto fullscreen, or staged shrink hid it), the
+                // exit tile is promoted to the very top; otherwise it
+                // sits last, after search.
+                val exitTile = MenuTile(
+                    iconRes = R.drawable.ic_home_fullscreen_exit,
+                    label = "フルスクリーン解除",
+                ) {
+                    showFullscreenMenu = false
+                    onExitFullscreen()
                 }
-                MenuChipGroup(
-                    title = "タブ",
-                    chips = listOf<Pair<String, () -> Unit>>(
-                        "探索" to { showFullscreenMenu = false },
-                        "記録" to {
-                            showFullscreenMenu = false
-                            onNavigateTab("records")
-                        },
-                        "設定" to {
-                            showFullscreenMenu = false
-                            onNavigateTab("settings")
-                        },
-                    ),
-                )
+                val tiles = buildList {
+                    if (exitPromotedToMenuTop) add(exitTile)
+                    add(MenuTile(R.drawable.ic_home_tab_explore, "探索") {
+                        showFullscreenMenu = false
+                        onNavigateTab("home")
+                    })
+                    add(MenuTile(R.drawable.ic_home_tab_records, "記録") {
+                        showFullscreenMenu = false
+                        onNavigateTab("records")
+                    })
+                    add(MenuTile(R.drawable.ic_home_tab_settings, "設定") {
+                        showFullscreenMenu = false
+                        onNavigateTab("settings")
+                    })
+                    add(MenuTile(R.drawable.ic_home_search, "駅検索") {
+                        showFullscreenMenu = false
+                        showSearchSheet = true
+                    })
+                    if (!exitPromotedToMenuTop) add(exitTile)
+                }
+                MenuTileGrid(tiles)
+                HorizontalDivider()
                 MenuChipGroup(
                     title = "機能",
                     chips = listOf<Pair<String, () -> Unit>>(
-                        "駅検索" to {
-                            showFullscreenMenu = false
-                            showSearchSheet = true
-                        },
                         "地図レイヤー" to {
                             showFullscreenMenu = false
                             showLayersSheet = true
@@ -815,17 +907,6 @@ fun HomeScreenContent(
                         )
                     },
                 )
-                if (!isAutoOnlyFullscreen) {
-                    MenuChipGroup(
-                        title = "解除",
-                        chips = listOf<Pair<String, () -> Unit>>(
-                            "フルスクリーンを解除" to {
-                                showFullscreenMenu = false
-                                onExitFullscreen()
-                            },
-                        ),
-                    )
-                }
                 Box(modifier = Modifier.height(16.dp))
             }
         }
@@ -842,7 +923,34 @@ fun HomeScreenContent(
             ) {
                 Text("地図レイヤー・表示設定", style = MaterialTheme.typography.titleMedium)
                 LayerToggleRow("鉄道路線", uiState.settings.showLinePolylines) { onToggleLines() }
-                LayerToggleRow("ボロノイ図（境界）", uiState.settings.showVoronoi) { onToggleVoronoi() }
+                // Dual Voronoi boundaries: game-spec judgment areas and
+                // real-distance areas, each toggleable with its own colour.
+                LayerToggleRow(
+                    "ボロノイ境界（駅メモ仕様）",
+                    uiState.settings.voronoiShowGameSpec,
+                ) { onSetVoronoiShowGameSpec(!uiState.settings.voronoiShowGameSpec) }
+                VoronoiColorRow(
+                    label = "駅メモ仕様の境界色",
+                    colorHex = uiState.settings.voronoiGameColorHex,
+                    enabled = uiState.settings.voronoiShowGameSpec,
+                ) { voronoiColorSheetTarget = "game" }
+                LayerToggleRow(
+                    "ボロノイ境界（実距離）",
+                    uiState.settings.voronoiShowRealDistance,
+                ) { onSetVoronoiShowRealDistance(!uiState.settings.voronoiShowRealDistance) }
+                VoronoiColorRow(
+                    label = "実距離の境界色",
+                    colorHex = uiState.settings.voronoiRealColorHex,
+                    enabled = uiState.settings.voronoiShowRealDistance,
+                ) { voronoiColorSheetTarget = "real" }
+                if (uiState.settings.distanceMode ==
+                    io.github.myurar1a.moyorie.core.model.DistanceMode.GEODESIC_VINCENTY
+                ) {
+                    Text(
+                        "※精密計算モード時は、平面投影ベースのボロノイ境界付近で微小な差が生じる場合があります",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 LayerToggleRow("距離サークル（同心円）", uiState.settings.showRadarCircles) { onToggleDistanceCircles() }
                 LayerToggleRow("ズームボタン", uiState.settings.zoomButtonsVisible) {
                     onSetZoomButtonsVisible(!uiState.settings.zoomButtonsVisible)
@@ -874,6 +982,11 @@ fun HomeScreenContent(
                     }
                     Text("変更", style = MaterialTheme.typography.labelLarge)
                 }
+                Text(
+                    HomeMapLogic.NEW_STATION_ESTIMATE_NOTE +
+                        "。駅ピンの中心ドットは黄新=黄、今日新=茶、今月アクセス済=白です。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 LayerToggleRow(
                     "アクセス済みエリア塗り",
                     uiState.settings.voronoiAccessedFillEnabled,
@@ -976,6 +1089,21 @@ fun HomeScreenContent(
         )
     }
 
+    when (voronoiColorSheetTarget) {
+        "game" -> VoronoiLineColorSheet(
+            title = "駅メモ仕様の境界色",
+            initialColorHex = uiState.settings.voronoiGameColorHex,
+            onColorChange = onSetVoronoiGameColor,
+            onDismiss = { voronoiColorSheetTarget = null },
+        )
+        "real" -> VoronoiLineColorSheet(
+            title = "実距離の境界色",
+            initialColorHex = uiState.settings.voronoiRealColorHex,
+            onColorChange = onSetVoronoiRealColor,
+            onDismiss = { voronoiColorSheetTarget = null },
+        )
+    }
+
     if (showSearchSheet) {
         ModalBottomSheet(onDismissRequest = { showSearchSheet = false }) {
             Column(
@@ -1027,6 +1155,113 @@ fun HomeScreenContent(
                 }
             }
         }
+    }
+}
+
+private data class MenuTile(
+    val iconRes: Int,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+/** Icon + label tile grid for the fullscreen menu. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MenuTileGrid(tiles: List<MenuTile>) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        tiles.forEach { tile ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .width(104.dp)
+                    .clickable(onClick = tile.onClick)
+                    .semantics { role = Role.Button },
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(tile.iconRes),
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        tile.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Text badge for the red/yellow/today classification (赤新/黄新/今日新/済),
+ * estimated from moyorie's own records. Colour matches the pin dot.
+ */
+@Composable
+private fun NewStationBadge(state: NewStationState) {
+    val label = NewStationClassifier.badgeLabel(state) ?: return
+    val background = Color(HomeMapLogic.badgeArgb(state).toInt())
+    val foreground = if (state == NewStationState.YELLOW_CANDIDATE) {
+        Color(0xFF212121)
+    } else {
+        Color.White
+    }
+    Surface(shape = RoundedCornerShape(8.dp), color = background) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = foreground,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1,
+        )
+    }
+}
+
+/** Colour swatch row opening the Voronoi boundary colour sheet. */
+@Composable
+private fun VoronoiColorRow(
+    label: String,
+    colorHex: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        runCatching {
+                            Color(android.graphics.Color.parseColor(colorHex))
+                        }.getOrDefault(Color(0xFF1E88E5)),
+                    ),
+            )
+            Column {
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+                Text(colorHex, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Text("変更", style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -1187,7 +1422,7 @@ private fun FullscreenStatusBar(
                 text = when {
                     nearest != null ->
                         "${nearest.station.name} / " +
-                            "${TrackingNotifications.formatDistance(nearest.distanceMeters)}" +
+                            "${TrackingNotifications.formatDistance(nearest.displayDistanceMeters)}" +
                             " ・ ${nearest.station.primaryLineName}"
                     state == TrackingState.Stopped -> "停止中"
                     state == TrackingState.Paused -> "一時停止中"
@@ -1198,6 +1433,14 @@ private fun FullscreenStatusBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
             )
+            nearest?.let {
+                NewStationBadge(
+                    HomeMapLogic.newStationStateFor(
+                        uiState.newStationStates,
+                        it.station.stationId,
+                    ),
+                )
+            }
             when (state) {
                 TrackingState.Stopped -> IconButton(
                     onClick = onStart,
@@ -1292,17 +1535,31 @@ private fun CompactStatusBar(
                     },
             )
             Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
-                Text(
-                    text = when {
-                        nearest != null ->
-                            "${nearest.station.name} / ${TrackingNotifications.formatDistance(nearest.distanceMeters)}"
-                        state == TrackingState.Stopped -> "停止中"
-                        state == TrackingState.Paused -> "一時停止中"
-                        else -> "測位中"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = when {
+                            nearest != null ->
+                                "${nearest.station.name} / ${TrackingNotifications.formatDistance(nearest.displayDistanceMeters)}"
+                            state == TrackingState.Stopped -> "停止中"
+                            state == TrackingState.Paused -> "一時停止中"
+                            else -> "測位中"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    nearest?.let {
+                        NewStationBadge(
+                            HomeMapLogic.newStationStateFor(
+                                uiState.newStationStates,
+                                it.station.stationId,
+                            ),
+                        )
+                    }
+                }
                 Text(
                     text = when {
                         nearest != null -> {
@@ -1380,6 +1637,7 @@ private fun MapControls(
     isFullscreen: Boolean,
     isManualFullscreen: Boolean,
     layout: MapControlLayoutDecision,
+    buttonDecision: FullscreenButtonDecision? = null,
     onResetNorth: () -> Unit,
     onOpenLayers: () -> Unit,
     onOpenMenu: () -> Unit,
@@ -1392,6 +1650,9 @@ private fun MapControls(
     topPaddingDp: Int,
 ) {
     val density = LocalDensity.current
+    // Fullscreen buttons are 42dp (36dp when tight); normal mode keeps
+    // 48dp. The menu button is never hidden by the staged decision.
+    val buttonSizeDp = buttonDecision?.buttonSizeDp ?: 48f
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1414,12 +1675,14 @@ private fun MapControls(
                     iconRes = R.drawable.ic_home_menu,
                     contentDescription = "メニュー",
                     onClick = onOpenMenu,
+                    sizeDp = buttonSizeDp,
                 )
             }
             MapControlButton(
                 iconRes = R.drawable.ic_home_layers,
                 contentDescription = "地図レイヤー",
                 onClick = onOpenLayers,
+                sizeDp = buttonSizeDp,
             )
             val bearing = uiState.camera.bearing
             if (MapCameraLogic.bearingDifference(bearing, 0.0) > 1.0) {
@@ -1427,6 +1690,7 @@ private fun MapControls(
                     iconRes = R.drawable.ic_home_compass,
                     contentDescription = "北向きに戻す",
                     onClick = onResetNorth,
+                    sizeDp = buttonSizeDp,
                     iconModifier = Modifier.graphicsLayer { rotationZ = -bearing.toFloat() },
                 )
             }
@@ -1435,6 +1699,7 @@ private fun MapControls(
                     iconRes = R.drawable.ic_home_close,
                     contentDescription = "移動記録の表示を消す",
                     onClick = onClearTrack,
+                    sizeDp = buttonSizeDp,
                 )
             }
         }
@@ -1451,48 +1716,81 @@ private fun MapControls(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            if (uiState.settings.zoomButtonsVisible) {
+            val showZoom = buttonDecision?.showZoomButtons
+                ?: uiState.settings.zoomButtonsVisible
+            val showMyLocation = buttonDecision?.showMyLocationButton ?: true
+            val showFullscreenButton = buttonDecision?.showFullscreenButton ?: true
+            if (showZoom) {
                 MapControlButton(
                     iconRes = R.drawable.ic_home_add,
                     contentDescription = "拡大",
                     onClick = { onZoomBy(HomeMapLogic.ZOOM_STEP) },
+                    sizeDp = buttonSizeDp,
                 )
                 MapControlButton(
                     iconRes = R.drawable.ic_home_remove,
                     contentDescription = "縮小",
                     onClick = { onZoomBy(-HomeMapLogic.ZOOM_STEP) },
+                    sizeDp = buttonSizeDp,
                 )
             }
-            SmallFloatingActionButton(
-                onClick = onMyLocation,
-                modifier = Modifier.size(48.dp),
-                elevation = FloatingActionButtonDefaults.elevation(4.dp),
-            ) {
-                if (uiState.oneShotInProgress) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.5.dp,
-                    )
-                } else {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_home_my_location),
-                        contentDescription = "現在地",
-                    )
+            if (showMyLocation) {
+                // Follow state is shown filled + coloured; tapping while
+                // following only recentres (only a drag ends follow).
+                val following = uiState.camera.followUser
+                SmallFloatingActionButton(
+                    onClick = onMyLocation,
+                    modifier = Modifier
+                        .size(buttonSizeDp.dp)
+                        .semantics {
+                            stateDescription = if (following) "追従中" else "追従していません"
+                        },
+                    containerColor = if (following) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = if (following) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    elevation = FloatingActionButtonDefaults.elevation(4.dp),
+                ) {
+                    if (uiState.oneShotInProgress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_home_my_location),
+                            contentDescription = if (following) {
+                                "現在地（追従中）"
+                            } else {
+                                "現在地"
+                            },
+                        )
+                    }
                 }
             }
-            when {
+            if (showFullscreenButton) when {
                 !isFullscreen -> MapControlButton(
                     iconRes = R.drawable.ic_home_fullscreen,
                     contentDescription = "フルスクリーン表示",
                     onClick = onEnterFullscreen,
+                    sizeDp = buttonSizeDp,
                 )
                 // Manual fullscreen exits from the usual bottom-end spot.
                 // Auto fullscreen deliberately has no button here; its
-                // exit is the first item of the menu sheet.
+                // exit is promoted to the top of the menu sheet. The
+                // staged shrink decision may also hide this button, in
+                // which case the menu top carries the exit instead.
                 isManualFullscreen -> MapControlButton(
                     iconRes = R.drawable.ic_home_fullscreen_exit,
                     contentDescription = "フルスクリーンを解除",
                     onClick = onExitFullscreen,
+                    sizeDp = buttonSizeDp,
                 )
             }
         }
@@ -1504,11 +1802,12 @@ private fun MapControlButton(
     iconRes: Int,
     contentDescription: String,
     onClick: () -> Unit,
+    sizeDp: Float = 48f,
     iconModifier: Modifier = Modifier,
 ) {
     SmallFloatingActionButton(
         onClick = onClick,
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(sizeDp.dp),
         elevation = FloatingActionButtonDefaults.elevation(4.dp),
     ) {
         Icon(
@@ -1519,6 +1818,7 @@ private fun MapControlButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StationCalloutCard(
     uiState: HomeUiState,
@@ -1529,6 +1829,7 @@ private fun StationCalloutCard(
     isTarget: Boolean,
     onSelectCandidate: (Station) -> Unit,
     onToggleAccess: () -> Unit,
+    onRecordAccess: () -> Unit = {},
     onToggleTarget: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1568,6 +1869,9 @@ private fun StationCalloutCard(
                 val distText = distanceFromGpsMeters?.let { "現在地から ${TrackingNotifications.formatDistance(it)}" } ?: "現在地未取得"
                 val accessText = if (isAccessed) "アクセス済" else "未アクセス"
                 Text("$distText ・ $accessText", style = MaterialTheme.typography.bodySmall)
+                NewStationBadge(
+                    HomeMapLogic.newStationStateFor(uiState.newStationStates, station.stationId),
+                )
                 if (uiState.settings.stationPinColorMode == StationPinColorMode.EKIMEMO_ATTR) {
                     AttributeChip(attr = station.ekimemoAttr)
                 }
@@ -1584,9 +1888,24 @@ private fun StationCalloutCard(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onToggleAccess) { Text(if (isAccessed) "記録解除" else "手動記録") }
-                OutlinedButton(onClick = onToggleTarget) { Text(if (isTarget) "指定解除" else "指定駅登録") }
+            Text(
+                HomeMapLogic.NEW_STATION_ESTIMATE_NOTE,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // Manual record is its own action (always records now),
+            // separate from record deletion below.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Button(onClick = onRecordAccess) { Text("アクセスを記録") }
+                if (isAccessed) {
+                    OutlinedButton(onClick = onToggleAccess) { Text("記録解除") }
+                }
+                OutlinedButton(onClick = onToggleTarget) {
+                    Text(if (isTarget) "指定解除" else "指定駅登録")
+                }
             }
         }
     }
@@ -1662,6 +1981,7 @@ private fun LayerToggleRow(label: String, checked: Boolean, onToggle: () -> Unit
 @Composable
 private fun NearbyStationList(
     stations: List<NearbyStation>,
+    newStationStates: Map<String, NewStationState> = emptyMap(),
     onClickStation: (NearbyStation) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1678,12 +1998,33 @@ private fun NearbyStationList(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(item.station.name, style = MaterialTheme.typography.bodyMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(item.station.name, style = MaterialTheme.typography.bodyMedium)
+                        NewStationBadge(
+                            HomeMapLogic.newStationStateFor(
+                                newStationStates,
+                                item.station.stationId,
+                            ),
+                        )
+                    }
                     Text(item.station.primaryLineName, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(TrackingNotifications.formatDistance(item.distanceMeters))
+                Text(TrackingNotifications.formatDistance(item.displayDistanceMeters))
             }
             HorizontalDivider()
+        }
+        if (stations.isNotEmpty()) {
+            item {
+                Text(
+                    HomeMapLogic.NEW_STATION_ESTIMATE_NOTE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
         }
     }
 }
@@ -1699,7 +2040,7 @@ private fun HomeScreenPreview() {
             ),
             mapContent = { mod -> Surface(modifier = mod, tonalElevation = 1.dp) {} },
             onStart = {}, onPause = {}, onResume = {}, onStop = {},
-            onToggleLines = {}, onToggleVoronoi = {}, onToggleDistanceCircles = {},
+            onToggleLines = {}, onToggleDistanceCircles = {},
             onSetMapEngine = {}, onToggleShowArchived = {}, onToggleShowExtraClosed = {},
             onMyLocationClicked = {}, onResetNorth = {}, onClearTrack = {},
             onSelectStation = {}, onClearSelection = {}, onToggleManualAccess = {}, onToggleTarget = {},

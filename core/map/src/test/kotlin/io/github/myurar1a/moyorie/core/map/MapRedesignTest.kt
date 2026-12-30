@@ -125,13 +125,13 @@ class MapRedesignTest {
         val shinkansen = MapLineSegment("2", "", "#FF0000", isExtra = false, lineKind = LineKind.SHINKANSEN)
         val other = MapLineSegment("3", "", "#123456", isExtra = false, lineKind = LineKind.OTHER)
         val extraJr = MapLineSegment("4", "", "#FF0000", isExtra = true, lineKind = LineKind.JR)
-        assertEquals(MapGeoJsonBuilder.JR_LINE_HEX, MapGeoJsonBuilder.resolveLineColor(jr, false))
+        assertEquals(MapGeoJsonBuilder.JR_DASH_LIGHT_HEX, MapGeoJsonBuilder.resolveLineColor(jr, false))
         assertEquals(
-            MapGeoJsonBuilder.SHINKANSEN_LINE_HEX,
+            MapGeoJsonBuilder.SHINKANSEN_DASH_LIGHT_HEX,
             MapGeoJsonBuilder.resolveLineColor(shinkansen, false),
         )
         assertEquals(
-            MapGeoJsonBuilder.SHINKANSEN_LINE_DARK_HEX,
+            MapGeoJsonBuilder.SHINKANSEN_DASH_DARK_HEX,
             MapGeoJsonBuilder.resolveLineColor(shinkansen, true),
         )
         assertEquals("#123456", MapGeoJsonBuilder.resolveLineColor(other, false))

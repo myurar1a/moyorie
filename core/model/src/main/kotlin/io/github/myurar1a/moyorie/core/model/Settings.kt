@@ -4,8 +4,24 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class DistanceMode {
+    /** Ekimemo game spec: Euclidean distance on raw lat/lng degrees. */
+    EKIMEMO_GAME,
+
+    /**
+     * Legacy simple approximation. Kept so old saved settings decode;
+     * treated as [EKIMEMO_GAME] (see [effective]).
+     */
     SIMPLE_APPROX,
+
+    /** Precise real distance (WGS84 ellipsoid). */
     GEODESIC_VINCENTY,
+    ;
+
+    /** The mode actually used for judgment; legacy values map to game spec. */
+    val effective: DistanceMode
+        get() = if (this == SIMPLE_APPROX) EKIMEMO_GAME else this
+
+    val isGameSpec: Boolean get() = effective == EKIMEMO_GAME
 }
 
 @Serializable
@@ -127,7 +143,7 @@ data class AppSettings(
     val trackRetentionDays: Int = 30,
     val trackMaxSizeMb: Int = 50,
     // Spatial & calculation
-    val distanceMode: DistanceMode = DistanceMode.SIMPLE_APPROX,
+    val distanceMode: DistanceMode = DistanceMode.EKIMEMO_GAME,
     val nearbyLimitType: NearbyLimitType = NearbyLimitType.COUNT,
     val nearbyStationCount: Int = 12,
     val nearbyRadiusKm: Double = 10.0,
@@ -158,10 +174,14 @@ data class AppSettings(
     val bannerDurationSec: Int = 5,
     /** Banner background "#RRGGBB"; null = theme default surface. */
     val bannerBackgroundColorHex: String? = null,
+    /** Banner background opacity percent (20..100); text stays opaque. */
+    val bannerBackgroundAlphaPercent: Int = 100,
+    /** Banner width as percent of screen width (50..100). */
+    val bannerWidthPercent: Int = 100,
     val miniHudEnabled: Boolean = false,
     val miniHudAlpha: Float = 0.85f,
     val miniHudTapAction: MiniHudTapAction = MiniHudTapAction.OPEN_APP,
-    val suppressWhenTargetAppForeground: Boolean = true,
+    val suppressWhenTargetAppForeground: Boolean = false,
     val targetAppPackages: Set<String> = emptySet(),
     // UX redesign (defaults tuned for an Ekimemo support app).
     // Re-notification while the same station stays nearest: FIXED repeats
@@ -175,11 +195,28 @@ data class AppSettings(
     val vibrationPattern: VibrationPattern = VibrationPattern.DOUBLE,
     /** Pulse count for [VibrationPattern.REPEAT] (2..5). */
     val vibrationRepeatCount: Int = 2,
+    // Event-specific vibration (UX round 3). [vibrationCommon] is null in
+    // settings saved before this schema; [normalized] derives it from the
+    // legacy [vibrationPattern]/[vibrationRepeatCount] fields. A null
+    // per-event spec means "inherit the common spec".
+    val vibrationEnabled: Boolean = true,
+    val vibrationCommon: VibrationSpec? = null,
+    val vibrationTargetApproach: VibrationSpec? = null,
+    val vibrationRedNew: VibrationSpec? = null,
+    val vibrationYellowNew: VibrationSpec? = null,
+    val vibrationTodayNew: VibrationSpec? = null,
+    val vibrationNearestChange: VibrationSpec? = null,
+    val vibrationReNotify: VibrationSpec? = null,
     val stationPinColorMode: StationPinColorMode = StationPinColorMode.EKIMEMO_ATTR,
     val stationPinAttrAccessOutlineEnabled: Boolean = true,
     val voronoiAccessedFillEnabled: Boolean = false,
     val voronoiAccessedFillColorHex: String = "#43A047",
     val voronoiAccessedFillOpacity: Float = 0.18f,
+    /** Dual Voronoi boundary display: game-spec and/or real-distance lines. */
+    val voronoiShowGameSpec: Boolean = true,
+    val voronoiShowRealDistance: Boolean = false,
+    val voronoiGameColorHex: String = "#1E88E5",
+    val voronoiRealColorHex: String = "#607D8B",
     val fullscreenAutoInMultiWindow: Boolean = true,
     val zoomButtonsVisible: Boolean = true,
     /** When true, track-log min interval follows [minIntervalMs]. */
@@ -195,6 +232,58 @@ data class AppSettings(
     val autoCheckAppUpdates: Boolean = true,
     val dismissedUpdateVersionCode: Int = 0,
 ) {
+    /**
+     * Migrates legacy vibration fields to the event-specific schema and
+     * mirrors the common spec back into the legacy fields (downgrade
+     * compatibility). Apply at DataStore decode and backup restore.
+     * Idempotent: once [vibrationCommon] is set, null event specs keep
+     * meaning "inherit common".
+     */
+    fun normalized(): AppSettings {
+        val legacyDerived = vibrationCommon == null
+        val common = (vibrationCommon ?: when (vibrationPattern) {
+            VibrationPattern.REPEAT ->
+                VibrationSpec(VibrationPattern.SHORT, vibrationRepeatCount.coerceIn(1, 5))
+            else -> VibrationSpec(vibrationPattern, 1)
+        }).sanitized()
+        return copy(
+            vibrationCommon = common,
+            vibrationTargetApproach = vibrationTargetApproach?.sanitized()
+                ?: if (legacyDerived) VibrationSpec.TARGET_APPROACH_DEFAULT else null,
+            vibrationRedNew = vibrationRedNew?.sanitized()
+                ?: if (legacyDerived) VibrationSpec.RED_NEW_DEFAULT else null,
+            vibrationYellowNew = vibrationYellowNew?.sanitized()
+                ?: if (legacyDerived) VibrationSpec.YELLOW_NEW_DEFAULT else null,
+            vibrationTodayNew = vibrationTodayNew?.sanitized(),
+            vibrationNearestChange = vibrationNearestChange?.sanitized(),
+            vibrationReNotify = vibrationReNotify?.sanitized()
+                ?: if (legacyDerived) VibrationSpec.RE_NOTIFY_DEFAULT else null,
+            // Mirror for downgrade: REPEAT is never written back.
+            vibrationPattern = common.pattern,
+            vibrationRepeatCount = common.repeatCount,
+            bannerBackgroundAlphaPercent = bannerBackgroundAlphaPercent.coerceIn(20, 100),
+            bannerWidthPercent = bannerWidthPercent.coerceIn(50, 100),
+        )
+    }
+
+    /** Common spec, deriving from legacy fields if not yet normalized. */
+    fun resolvedVibrationCommon(): VibrationSpec =
+        normalized().vibrationCommon ?: VibrationSpec.COMMON_DEFAULT
+
+    /** Effective spec for [event] (event override or inherited common). */
+    fun vibrationSpecFor(event: VibrationEvent): VibrationSpec {
+        val n = normalized()
+        val override = when (event) {
+            VibrationEvent.TARGET_APPROACH -> n.vibrationTargetApproach
+            VibrationEvent.RED_NEW -> n.vibrationRedNew
+            VibrationEvent.YELLOW_NEW -> n.vibrationYellowNew
+            VibrationEvent.TODAY_NEW -> n.vibrationTodayNew
+            VibrationEvent.NEAREST_CHANGE -> n.vibrationNearestChange
+            VibrationEvent.RE_NOTIFY -> n.vibrationReNotify
+        }
+        return override ?: n.resolvedVibrationCommon()
+    }
+
     companion object {
         const val MIN_INTERVAL_FLOOR_MS = 200L
         const val MIN_INTERVAL_CEIL_MS = 300_000L

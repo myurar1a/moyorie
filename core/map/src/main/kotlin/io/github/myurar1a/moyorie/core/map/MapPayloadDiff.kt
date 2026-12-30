@@ -33,6 +33,13 @@ object MapPayloadDiff {
                 previous.showLinePolylines != next.showLinePolylines ||
                 previous.isDarkTheme != next.isDarkTheme,
             voronoi = previous.voronoiCells != next.voronoiCells ||
+                previous.voronoiGameCells != next.voronoiGameCells ||
+                previous.voronoiRealCells != next.voronoiRealCells ||
+                previous.voronoiShowGameSpec != next.voronoiShowGameSpec ||
+                previous.voronoiShowRealDistance != next.voronoiShowRealDistance ||
+                previous.voronoiGameColorHex != next.voronoiGameColorHex ||
+                previous.voronoiRealColorHex != next.voronoiRealColorHex ||
+                previous.voronoiJudgmentKind != next.voronoiJudgmentKind ||
                 previous.nearestStationId != next.nearestStationId ||
                 previous.selectedStationId != next.selectedStationId ||
                 previous.showVoronoi != next.showVoronoi ||

@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -54,6 +55,8 @@ import io.github.myurar1a.moyorie.core.model.DeviceLocalState
 import io.github.myurar1a.moyorie.core.model.GeoPoint
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
+import io.github.myurar1a.moyorie.core.model.NewStationState
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.AppDisplayStateHolder
 import io.github.myurar1a.moyorie.feature.tracking.TrackingNotifications
@@ -84,10 +87,34 @@ data class BannerPayload(
     val stationName: String,
     val primaryLineName: String,
     val extraLineCount: Int,
+    /** Real distance for display ([NearbyStation.displayDistanceMeters]). */
     val distanceMeters: Double,
     val isAccessed: Boolean,
     val isTargetAlert: Boolean,
+    /** 赤新/黄新/今日新/済 classification badge; null = accessed wording. */
+    val newStationState: NewStationState? = null,
 )
+
+/**
+ * Mini HUD availability gate (UX round 3): the HUD is temporarily
+ * unavailable, so it must not show even when a saved
+ * [AppSettings.miniHudEnabled] is true. The saved setting value is kept
+ * untouched; the settings UI greys the toggle out separately. Flip this
+ * back to true to re-enable display without a settings migration.
+ */
+const val MINI_HUD_AVAILABLE: Boolean = false
+
+/** Pure banner width / background-alpha resolution from settings. */
+object BannerLayoutPolicy {
+    /** Banner window width in px: [widthPercent] (50..100) of screen width. */
+    fun widthPx(screenWidthPx: Int, widthPercent: Int): Int =
+        (screenWidthPx.coerceAtLeast(0) * widthPercent.coerceIn(50, 100) / 100)
+            .coerceAtLeast(1)
+
+    /** Background alpha fraction for [alphaPercent] (20..100). Text stays opaque. */
+    fun backgroundAlpha(alphaPercent: Int): Float =
+        alphaPercent.coerceIn(20, 100) / 100f
+}
 
 /**
  * Manages the 3-stage overlay windows from [io.github.myurar1a.moyorie.feature.tracking.TrackingForegroundService]:
@@ -169,6 +196,10 @@ class OverlayController @Inject constructor(
         // "#RRGGBB" banner background; null = theme default surface.
         // Callers pass AppSettings.bannerBackgroundColorHex.
         backgroundColorHex: String? = null,
+        newStationState: NewStationState? = null,
+        // AppSettings.bannerBackgroundAlphaPercent / bannerWidthPercent.
+        backgroundAlphaPercent: Int = 100,
+        widthPercent: Int = 100,
     ) {
         lastServiceContext = serviceContext
         // Strict rule: when overlay permission is missing, do NOT fall back to heads-up notification.
@@ -183,9 +214,10 @@ class OverlayController @Inject constructor(
             stationName = nearest.station.name,
             primaryLineName = nearest.station.primaryLineName,
             extraLineCount = (nearest.station.lineCount - 1).coerceAtLeast(0),
-            distanceMeters = nearest.distanceMeters,
+            distanceMeters = nearest.displayDistanceMeters,
             isAccessed = isAccessed,
             isTargetAlert = isTargetAlert,
+            newStationState = newStationState,
         )
 
         mainScope.launch {
@@ -213,13 +245,17 @@ class OverlayController @Inject constructor(
                             BannerCard(
                                 payload = payload,
                                 backgroundColorHex = backgroundColorHex,
+                                backgroundAlphaPercent = backgroundAlphaPercent,
                                 onDismiss = { dismissBanner(wm, token) },
                             )
                         }
                     }
                 }
+                // Width is a percent of the screen width (50..100),
+                // centered horizontally by the gravity below.
+                val screenWidthPx = wm.currentWindowMetrics.bounds.width()
                 val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    BannerLayoutPolicy.widthPx(screenWidthPx, widthPercent),
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -262,7 +298,7 @@ class OverlayController @Inject constructor(
                 // Re-check at execution time: a settings emission that raced
                 // a stop must not resurrect the HUD after detachAll.
                 if (trackingStateHolder.snapshot.value.trackingState == TrackingState.Stopped ||
-                    !settings.miniHudEnabled || !canDrawOverlays(serviceContext)
+                    !MINI_HUD_AVAILABLE || !settings.miniHudEnabled || !canDrawOverlays(serviceContext)
                 ) {
                     removeMiniHud(wm)
                     return@withLock
@@ -612,6 +648,7 @@ class OverlayController @Inject constructor(
 private fun BannerCard(
     payload: BannerPayload,
     backgroundColorHex: String? = null,
+    backgroundAlphaPercent: Int = 100,
     onDismiss: () -> Unit,
 ) {
     // Custom background: text color is auto-picked black/white for
@@ -619,7 +656,10 @@ private fun BannerCard(
     val backgroundArgb = backgroundColorHex?.let { hex ->
         runCatching { AndroidColor.parseColor(hex).toLong() and 0xFFFFFFFFL }.getOrNull()
     }
-    val backgroundColor = backgroundArgb?.let { Color(it.toInt()) }
+    // Only the background gets the configured opacity; text and badges
+    // stay fully opaque for readability.
+    val backgroundAlpha = BannerLayoutPolicy.backgroundAlpha(backgroundAlphaPercent)
+    val backgroundColor = backgroundArgb?.let { Color(it.toInt()).copy(alpha = backgroundAlpha) }
     val contentColor = backgroundArgb?.let {
         Color(BannerColorPolicy.textColorArgbForBackground(it).toInt())
     }
@@ -629,9 +669,12 @@ private fun BannerCard(
             .padding(horizontal = 12.dp)
             .clickable(onClick = onDismiss),
         shape = RoundedCornerShape(16.dp),
-        tonalElevation = 6.dp,
+        // Tonal elevation would paint an opaque tint over a translucent
+        // background, defeating the alpha setting.
+        tonalElevation = if (backgroundAlpha < 1f) 0.dp else 6.dp,
         shadowElevation = 6.dp,
-        color = backgroundColor ?: MaterialTheme.colorScheme.surface,
+        color = backgroundColor
+            ?: MaterialTheme.colorScheme.surface.copy(alpha = backgroundAlpha),
         contentColor = contentColor ?: MaterialTheme.colorScheme.onSurface,
     ) {
         Row(
@@ -648,22 +691,37 @@ private fun BannerCard(
                 Text(
                     text = payload.stationName,
                     style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "現在地から ${TrackingNotifications.formatDistance(payload.distanceMeters)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Badge(
-                containerColor = contentColor ?: MaterialTheme.colorScheme.error,
-                contentColor = backgroundColor ?: MaterialTheme.colorScheme.onError,
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                val label = when {
-                    payload.isTargetAlert -> "指定駅"
-                    payload.isAccessed -> "アクセス済"
-                    else -> "未アクセス"
+                if (payload.isTargetAlert) {
+                    Badge(
+                        containerColor = contentColor ?: MaterialTheme.colorScheme.error,
+                        contentColor = backgroundColor?.copy(alpha = 1f)
+                            ?: MaterialTheme.colorScheme.onError,
+                    ) {
+                        Text("指定駅", modifier = Modifier.padding(horizontal = 4.dp))
+                    }
                 }
-                Text(label, modifier = Modifier.padding(horizontal = 4.dp))
+                Badge(
+                    containerColor = contentColor ?: MaterialTheme.colorScheme.error,
+                    contentColor = backgroundColor?.copy(alpha = 1f)
+                        ?: MaterialTheme.colorScheme.onError,
+                ) {
+                    val label = payload.newStationState
+                        ?.let(NewStationClassifier::badgeLabel)
+                        ?: if (payload.isAccessed) "済" else "未アクセス"
+                    Text(label, modifier = Modifier.padding(horizontal = 4.dp))
+                }
             }
         }
     }
@@ -701,7 +759,7 @@ private fun MiniHudCard(
             }
             if (!collapsed && nearest != null) {
                 Text(
-                    text = TrackingNotifications.formatDistance(nearest.distanceMeters),
+                    text = TrackingNotifications.formatDistance(nearest.displayDistanceMeters),
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (expanded) {

@@ -15,6 +15,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
 import io.github.myurar1a.moyorie.core.database.preferences.AppSettingsDataStore
+import io.github.myurar1a.moyorie.core.database.user.StationAccessEntity
 import io.github.myurar1a.moyorie.core.database.user.TargetStationEntity
 import io.github.myurar1a.moyorie.core.database.user.TrackLogMaintenanceManager
 import io.github.myurar1a.moyorie.core.database.user.TrackPointEntity
@@ -25,10 +26,14 @@ import io.github.myurar1a.moyorie.core.engine.NearbyStationResolver
 import io.github.myurar1a.moyorie.core.location.LocationFix
 import io.github.myurar1a.moyorie.core.location.LocationSource
 import io.github.myurar1a.moyorie.core.location.LocationStreamConfig
+import io.github.myurar1a.moyorie.core.model.AccessFacts
 import io.github.myurar1a.moyorie.core.model.AccessSource
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.NearbyStation
+import io.github.myurar1a.moyorie.core.model.NewStationClassifier
+import io.github.myurar1a.moyorie.core.model.NewStationEvent
+import io.github.myurar1a.moyorie.core.model.NewStationState
 import io.github.myurar1a.moyorie.core.model.ReNotifyMode
 import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.tracking.overlay.OverlayController
@@ -101,6 +106,12 @@ class TrackingForegroundService : Service() {
     private val cooldownTracker = StationNotificationCooldownTracker()
     private val trackLogFilter = TrackLogFilter()
 
+    /** Per-stay dedupe for 赤新/黄新/今日新 detection vibration. */
+    private val newStationDetectionTracker = NewStationDetectionTracker()
+
+    /** Latest classification of the nearest station (ongoing badge). */
+    @Volatile private var lastNearestNewStationState: NewStationState? = null
+
     /**
      * Single pending re-notify timer (see [ReNotifyPolicy]). Guarded by
      * [reNotifyLock]; lock ordering is session-gate lock -> [reNotifyLock]
@@ -156,7 +167,11 @@ class TrackingForegroundService : Service() {
         serviceScope.launch {
             while (isActive) {
                 try {
-                    appSettingsDataStore.settings.collect { settings ->
+                    appSettingsDataStore.settings.collect { rawSettings ->
+                        // Idempotent migration/clamp (legacy vibration fields,
+                        // banner alpha/width) even if a writer stored
+                        // un-normalized settings.
+                        val settings = rawSettings.normalized()
                         currentSettings = settings
                         // Switching the re-notify mode OFF discards the
                         // pending timer immediately. Other interval changes
@@ -243,6 +258,7 @@ class TrackingForegroundService : Service() {
             screenReceiverRegistered = false
         }
         overlayController.detachAll(this)
+        vibrationController.cancel()
         ttsController.shutdown()
         val snapshot = trackingStateHolder.snapshot.value
         if (snapshot.trackingState != TrackingState.Stopped) {
@@ -280,6 +296,8 @@ class TrackingForegroundService : Service() {
         sessionGate.advance()
         cancelPendingReNotify()
         nearestStationSinceMs = 0L
+        newStationDetectionTracker.reset()
+        lastNearestNewStationState = null
         currentSessionId = UUID.randomUUID().toString()
         isAudioHardeningRestricted = trigger == StartTrigger.BOOT_COMPLETED
 
@@ -326,6 +344,7 @@ class TrackingForegroundService : Service() {
         locationStreamJob?.cancel()
         locationStreamJob = null
         ttsController.stop()
+        vibrationController.cancel()
 
         trackingStateHolder.update { it.copy(trackingState = TrackingState.Paused) }
         updateOngoingNotification(TrackingState.Paused, trackingStateHolder.snapshot.value.nearestStation)
@@ -371,6 +390,9 @@ class TrackingForegroundService : Service() {
         locationStreamJob = null
         cooldownTracker.reset()
         trackLogFilter.reset()
+        newStationDetectionTracker.reset()
+        lastNearestNewStationState = null
+        vibrationController.cancel()
         targetAlertStates.clear()
         lastKnownTargetRadii = emptyMap()
         lastNearestStationId = null
@@ -545,6 +567,11 @@ class TrackingForegroundService : Service() {
         val existingAccess = userDao.getActiveAccess(station.stationId)
         if (!sessionGate.isCurrent(token)) return
         val isAccessedBefore = existingAccess != null
+        // 赤新/黄新/今日新 classification from the pre-record access facts.
+        // Detection is independent of auto-recording and the accuracy
+        // filter below: with auto-record OFF or a filtered fix the station
+        // is still detected (badge + vibration) but not recorded.
+        val newStationState = NewStationClassifier.stateAt(existingAccess?.toAccessFacts(), nowMs)
 
         // Foreground app suppression affects audio/vibe/TTS only.
         val suppressed = settings.suppressWhenTargetAppForeground &&
@@ -591,11 +618,19 @@ class TrackingForegroundService : Service() {
         }
         if (!sessionGate.isCurrent(token)) return
 
-        // Access state after auto-fill: the notification/badge must not say
-        // "未アクセス" for a station this very fix just recorded.
+        // Access state after auto-fill (channel/TTS filter). The badge
+        // keeps the pre-record classification above, so a station this fix
+        // just recorded still badges 赤新/黄新/今日新.
         val isAccessed = isAccessedBefore || autoFilled
 
-        val targetCommits = evaluateTargetStationAlerts(fix, settings, nowMs)
+        val targetCommits = evaluateTargetStationAlerts(
+            fix,
+            settings,
+            nowMs,
+            nearestStationId = station.stationId,
+            nearestNewStationState = newStationState,
+            nearestIsAccessedBefore = isAccessedBefore,
+        )
         if (!sessionGate.isCurrent(token)) return
 
         // Single atomic commit of every user-visible side effect. If a
@@ -605,8 +640,10 @@ class TrackingForegroundService : Service() {
             val stationChanged = lastNearestStationId != station.stationId
             if (stationChanged) {
                 nearestStationSinceMs = nowMs
+                newStationDetectionTracker.onNearestStationChanged()
             }
             lastNearestStationId = station.stationId
+            lastNearestNewStationState = newStationState
             for (commit in targetCommits) {
                 targetAlertStates[commit.stationId] = commit.evaluation.nextState
             }
@@ -614,23 +651,27 @@ class TrackingForegroundService : Service() {
             // Re-notify logic: evaluate per-station cooldown even when staying
             // at the same station (0 min = notify on every fix; >0 min =
             // re-notify once cooldown has elapsed).
-            if (cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)) {
+            val stationNotificationFired =
+                cooldownTracker.shouldNotify(station.stationId, nowMs, settings.reNotifyCooldownMinutes)
+            var detectedNewStationEvent: NewStationEvent? = null
+            if (stationNotificationFired) {
                 cooldownTracker.recordNotified(station.stationId, nowMs)
+                // Consume the detection once per stay/period. On a
+                // same-station cooldown re-fire this re-classifies, so a
+                // month/day boundary crossed while staying surfaces as
+                // 黄新/今日新 instead of a plain re-notify.
+                detectedNewStationEvent = newStationDetectionTracker.consume(
+                    station.stationId,
+                    newStationState,
+                    nowMs,
+                )
                 TrackingNotifications.postStationNotification(
                     context = this,
                     nearest = nearest,
                     isAccessed = isAccessed,
                     distinctAccessNotification = settings.distinctAccessNotification,
                     silent = suppressed,
-                )
-                // Vibration accompanies the notification itself (nearest
-                // change or cooldown re-fire), independent of whether the
-                // notification permission allows posting it. Suppression
-                // silences it together with sound/TTS.
-                vibrationController.vibrateForNotification(
-                    pattern = settings.vibrationPattern,
-                    isSuppressedByForegroundApp = suppressed,
-                    repeatCount = settings.vibrationRepeatCount,
+                    newStationState = newStationState,
                 )
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
@@ -640,6 +681,9 @@ class TrackingForegroundService : Service() {
                         isTargetAlert = false,
                         durationSec = settings.bannerDurationSec,
                         backgroundColorHex = settings.bannerBackgroundColorHex,
+                        newStationState = newStationState,
+                        backgroundAlphaPercent = settings.bannerBackgroundAlphaPercent,
+                        widthPercent = settings.bannerWidthPercent,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakNearestStation(
@@ -654,7 +698,7 @@ class TrackingForegroundService : Service() {
                         stationKana = station.nameKana,
                         preferKana = settings.ttsPreferKana,
                         isTargetAlert = false,
-                        distanceMeters = nearest.distanceMeters,
+                        distanceMeters = nearest.displayDistanceMeters,
                     )
                     ttsController.speak(utterance, settings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
@@ -687,12 +731,17 @@ class TrackingForegroundService : Service() {
 
             for (commit in targetCommits) {
                 if (!commit.evaluation.shouldFire) continue
-                val nearby = NearbyStation(commit.station, commit.distanceMeters)
+                val nearby = NearbyStation(
+                    commit.station,
+                    commit.distanceMeters,
+                    commit.displayDistanceMeters,
+                )
                 TrackingNotifications.postTargetAlertNotification(
                     context = this,
                     nearest = nearby,
                     effectiveRadiusMeters = commit.effectiveRadiusMeters,
                     silent = suppressed,
+                    newStationState = commit.newStationState,
                 )
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
@@ -702,6 +751,9 @@ class TrackingForegroundService : Service() {
                         isTargetAlert = true,
                         durationSec = settings.bannerDurationSec,
                         backgroundColorHex = settings.bannerBackgroundColorHex,
+                        newStationState = commit.newStationState,
+                        backgroundAlphaPercent = settings.bannerBackgroundAlphaPercent,
+                        widthPercent = settings.bannerWidthPercent,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakTargetAlert(
@@ -715,11 +767,25 @@ class TrackingForegroundService : Service() {
                         stationKana = commit.station.nameKana,
                         preferKana = settings.ttsPreferKana,
                         isTargetAlert = true,
-                        distanceMeters = commit.distanceMeters,
+                        distanceMeters = commit.displayDistanceMeters,
                     )
                     ttsController.speak(utterance, settings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
                 }
+            }
+
+            // Exactly one vibration event per fix: simultaneous target
+            // approach / new-station detection / nearest change / cooldown
+            // re-notify resolve to the highest priority only. Independent
+            // of notification permission; master switch and foreground-app
+            // suppression apply to every event (see VibrationController).
+            VibrationEventSelector.forFix(
+                targetAlertFired = targetCommits.any { it.evaluation.shouldFire },
+                stationNotificationFired = stationNotificationFired,
+                stationChanged = stationChanged,
+                newStationEvent = detectedNewStationEvent,
+            )?.let { event ->
+                vibrationController.vibrate(event, settings, suppressed)
             }
 
             trackingStateHolder.update {
@@ -817,8 +883,12 @@ class TrackingForegroundService : Service() {
         val suppressed = settings.suppressWhenTargetAppForeground &&
             foregroundAppMonitor.isTargetAppForeground(settings.targetAppPackages, nowMs)
         // Access state can change while staying (manual record/delete), so
-        // re-read it instead of trusting the snapshot badge.
-        val isAccessed = userDao.getActiveAccess(pending.stationId) != null
+        // re-read it instead of trusting the snapshot badge. Re-classify
+        // at fire time: staying across a month/day boundary turns this
+        // re-notify into a 黄新/今日新 detection.
+        val access = userDao.getActiveAccess(pending.stationId)
+        val isAccessed = access != null
+        val newStationState = NewStationClassifier.stateAt(access?.toAccessFacts(), nowMs)
 
         val committed = sessionGate.commitIfCurrent(pending.generation) {
             // Re-check under the gate: fix commits update the nearest station
@@ -833,6 +903,7 @@ class TrackingForegroundService : Service() {
             // Record into the cooldown tracker so a fix arriving right after
             // this re-notify does not immediately notify again.
             cooldownTracker.recordNotified(pending.stationId, nowMs)
+            lastNearestNewStationState = newStationState
             TrackingNotifications.postReNotifyNotification(
                 context = this,
                 nearest = currentNearest,
@@ -840,11 +911,20 @@ class TrackingForegroundService : Service() {
                 distinctAccessNotification = settings.distinctAccessNotification,
                 silent = suppressed,
                 elapsedMinutes = ReNotifyPolicy.elapsedMinutes(pending.stationSinceMs, nowMs),
+                newStationState = newStationState,
             )
-            vibrationController.vibrateForNotification(
-                pattern = settings.vibrationPattern,
-                isSuppressedByForegroundApp = suppressed,
-                repeatCount = settings.vibrationRepeatCount,
+            // Re-classified detection (month/day boundary) outranks the
+            // plain re-notify event; consumed once per stay/period so
+            // later repeats fall back to RE_NOTIFY.
+            val detected = newStationDetectionTracker.consume(
+                pending.stationId,
+                newStationState,
+                nowMs,
+            )
+            vibrationController.vibrate(
+                VibrationEventSelector.forReNotifyTimer(detected),
+                settings,
+                suppressed,
             )
             if (settings.reNotifyWithBannerAndTts) {
                 if (settings.bannerOverlayEnabled) {
@@ -855,6 +935,9 @@ class TrackingForegroundService : Service() {
                         isTargetAlert = false,
                         durationSec = settings.bannerDurationSec,
                         backgroundColorHex = settings.bannerBackgroundColorHex,
+                        newStationState = newStationState,
+                        backgroundAlphaPercent = settings.bannerBackgroundAlphaPercent,
+                        widthPercent = settings.bannerWidthPercent,
                     )
                 }
                 if (TtsSpeechPolicy.shouldSpeakNearestStation(
@@ -869,7 +952,7 @@ class TrackingForegroundService : Service() {
                         stationKana = currentNearest.station.nameKana,
                         preferKana = settings.ttsPreferKana,
                         isTargetAlert = false,
-                        distanceMeters = currentNearest.distanceMeters,
+                        distanceMeters = currentNearest.displayDistanceMeters,
                     )
                     ttsController.speak(utterance, settings.ttsSpeechRate)
                     trackingStateHolder.update { it.copy(lastTtsSpoken = utterance) }
@@ -893,10 +976,14 @@ class TrackingForegroundService : Service() {
     private data class TargetAlertCommit(
         val stationId: String,
         val station: io.github.myurar1a.moyorie.core.model.Station,
+        /** Judgment distance (mode-dependent) used for the radius check. */
         val distanceMeters: Double,
+        /** Real distance for notification/banner/TTS display. */
+        val displayDistanceMeters: Double,
         val effectiveRadiusMeters: Int,
         val evaluation: TargetAlertEvaluation,
         val isAccessed: Boolean,
+        val newStationState: NewStationState?,
     )
 
     /**
@@ -908,6 +995,13 @@ class TrackingForegroundService : Service() {
         fix: LocationFix,
         settings: AppSettings,
         nowMs: Long,
+        // Pre-record classification of the nearest station: when the
+        // target IS the nearest station, this fix may have just
+        // auto-recorded it, so a fresh DB read would badge 済 instead of
+        // 赤新/黄新/今日新.
+        nearestStationId: String,
+        nearestNewStationState: NewStationState,
+        nearestIsAccessedBefore: Boolean,
     ): List<TargetAlertCommit> {
         val targets = userDao.getAllActiveTargets()
         reconcileTargetAlertStates(targets)
@@ -929,19 +1023,30 @@ class TrackingForegroundService : Service() {
                 effectiveRadiusMeters = effectiveRadius,
                 nowMs = nowMs,
             )
-            val isAccessed = if (evaluation.shouldFire && settings.bannerOverlayEnabled) {
-                userDao.getActiveAccess(station.stationId) != null
+            // Badge facts are needed for the notification as well as the
+            // banner, so fetch whenever the alert fires (except the
+            // nearest station, whose pre-record facts are passed in).
+            val isNearest = station.stationId == nearestStationId
+            val access = if (evaluation.shouldFire && !isNearest) {
+                userDao.getActiveAccess(station.stationId)
             } else {
-                false
+                null
             }
             commits.add(
                 TargetAlertCommit(
                     stationId = target.stationId,
                     station = station,
                     distanceMeters = distance,
+                    displayDistanceMeters = DistanceCalculators.geodesic
+                        .distanceMeters(fix.lat, fix.lng, station.lat, station.lng),
                     effectiveRadiusMeters = effectiveRadius,
                     evaluation = evaluation,
-                    isAccessed = isAccessed,
+                    isAccessed = if (isNearest) nearestIsAccessedBefore else access != null,
+                    newStationState = when {
+                        !evaluation.shouldFire -> null
+                        isNearest -> nearestNewStationState
+                        else -> NewStationClassifier.stateAt(access?.toAccessFacts(), nowMs)
+                    },
                 ),
             )
         }
@@ -999,6 +1104,7 @@ class TrackingForegroundService : Service() {
                 nearest = nearest,
                 isAudioHardeningRestricted = isAudioHardeningRestricted,
                 errorMessage = errorMessage,
+                newStationState = lastNearestNewStationState,
             ),
         )
     }
@@ -1059,3 +1165,7 @@ class TrackingForegroundService : Service() {
             raw?.let { name -> StartTrigger.entries.firstOrNull { it.name == name } } ?: StartTrigger.USER_ACTIVITY
     }
 }
+
+/** Access facts for 赤新/黄新/今日新 classification (0 = unknown datetime). */
+private fun StationAccessEntity.toAccessFacts(): AccessFacts =
+    AccessFacts(firstAccessedAtMs = firstAccessedAt, lastAccessedAtMs = lastAccessedAt)

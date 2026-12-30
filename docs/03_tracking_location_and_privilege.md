@@ -35,13 +35,16 @@
 - **最寄駅の再通知タイマー（繰り返し）**：同一駅が最寄りの間、間隔ごとに再通知を繰り返す（1回限りではない）。モードは `reNotifyMode`（既定 `FIXED`）で、`FIXED` は `reNotifyFixedMinutes`（既定5分）固定、`RANDOM` は `reNotifyRandomMinMinutes`〜`reNotifyRandomMaxMinutes`（既定3〜8分）から**毎回の武装ごとに抽選**し直す。`OFF` で無効。間隔は1〜120分へクランプし、ランダム範囲は下限1分以上・上限は下限超かつ120分以下を検証する（復元された不正値は使用側でクランプ/フォールバック）。
   - 実装はFGS内コルーチン `delay` の単一pendingで、世代ゲート（`TrackingSessionGate`）と統合する。正確アラーム権限は使わない。永続化しないため、Stop／プロセスkillで破棄される。
   - 武装・破棄規則：駅変更で再武装（変更通知がクールダウン抑止された場合も武装する）。同一駅のfix継続ではリセットしない。Pauseで破棄し、Resume後の最初のfixで現在最寄駅に対して再武装する。設定変更は次回武装から適用するが、モードの `OFF` 化だけは即時破棄する。
-  - 発火時は Running・世代一致・最寄り駅一致を再確認する。通知は既存チャネル・通知ID 1002を上書きし、タイトル「{駅名}（再通知）」、本文「{路線} / {最終fix距離}・最寄駅になってから約n分」。発火時にクールダウンへ記録し、直後のfix通知との二重発火を防ぐ。バナー/TTS連動は `reNotifyWithBannerAndTts`（既定OFF）に従い、TTSは既存フィルタを通す。他アプリ抑止中は既存方針どおり無音（`setSilent(true)`）で通知自体は出す。
+  - 発火時は Running・世代一致・最寄り駅一致を再確認する。通知は既存チャネル・通知ID 1002を上書きし、タイトル「{駅名}（再通知・{赤新/黄新/今日新/済}）」、本文「{路線} / {最終fixの実距離}・最寄駅になってから約n分」。発火時にクールダウンへ記録し、直後のfix通知との二重発火を防ぐ。バナー/TTS連動は `reNotifyWithBannerAndTts`（既定OFF）に従い、TTSは既存フィルタを通す。他アプリ抑止中は既存方針どおり無音（`setSilent(true)`）で通知自体は出す。
+  - 発火時にアクセス事実（`getActiveAccess` の first/last）で再分類する。月跨ぎ・日跨ぎ滞在では黄新/今日新として検知し、バイブも再通知ではなく黄新/今日新イベントで鳴らす（滞在・期間ごとに1回だけ消費し、以後の繰り返しは再通知に戻る）。クールダウン再発火時も同様に再分類する。
   - 既存のクールダウン（`reNotifyCooldownMinutes`、fix受信時に判定して抑止する別物）とは独立に併存する。設定UIではクールダウンを再通知詳細画面内に置くが、値は再通知間隔と連動させない。
-- **バイブレーション**：新規記録に限らず、最寄駅通知（変更通知・クールダウン再発火・再通知タイマー）を出すときに鳴らす。指定駅接近アラートでは鳴らさない。パターンは `vibrationPattern`（既定 `DOUBLE`。`NONE` / `SHORT` 80ms / `DOUBLE` 80-120-80ms / `LONG` 400ms / `TRIPLE` 60ms×3）。「n回繰り返す」回数設定（2〜5回、既定2回）で選択パターンを繰り返す。
-  - 通知チャネルではなく直接 `Vibrator`（`VibratorManager`）で鳴らす。チャネルの音・バイブは作成後に変更できず、直接方式なら通知権限なし・バナーのみ運用でも鳴らせるため。権限は通常権限 `VIBRATE` を `feature/tracking` マニフェストへ宣言する（ランタイム要求なし、全フレーバー可）。
-  - 他アプリ抑止中は通知音・TTSとともに抑止する。`VibrationAttributes.USAGE_NOTIFICATION` を使い、DND・サイレントを迂回しない。
-  - 設定画面のテスト再生は `VibrationController.playTest(pattern)` を直接呼ぶ（TTSテストと違い、音声制限の都合でService経由にする必要がなく、停止中でも測位を開始しない）。
-
+- **バイブレーション（イベント別）**：イベントは優先順位順に `TARGET_APPROACH`（指定駅接近）> `RED_NEW`（赤新）> `YELLOW_NEW`（黄新）> `TODAY_NEW`（今日新）> `NEAREST_CHANGE`（最寄駅変更）> `RE_NOTIFY`（再通知タイマー＋クールダウン再発火）。各イベントの波形は `vibrationSpecFor(event)`（イベント別上書き、nullは共通 `vibrationCommon` を継承）で解決し、`VibrationWaveform.timings(spec)`（パターン×繰り返し回数1〜5×間隔×速度50〜200%、総時間6秒上限）で再生する。旧 `vibrationPattern`/`vibrationRepeatCount` は `AppSettings.normalized()` で移行する（`REPEAT`+n → `SHORT`×n。DataStoreデコード時とバックアップ復元時に適用し、冪等）。
+  - **発火条件**：指定駅接近は進入エッジ発火時。赤新/黄新/今日新は**検知ベース**で、自動記録OFF・精度フィルタで記録しない場合も、記録前のアクセス事実（Asia/Tokyo、日時不明=0は「済」）で分類して検知・バッジ表示・バイブする（記録はしない）。最寄駅変更と新駅検知のバイブは駅単位クールダウン通知の成立に連動させる（最寄駅の往復フリップフロップで連打しないため。クールダウン抑止中は検知を消費せず、次回成立時に検知する）。同一駅滞在中の検知は滞在・期間（赤新=滞在ごと、黄新=月ごと、今日新=日ごと）で1回だけ消費し、繰り返しの再通知で赤新等を再生しない。手動記録では鳴らさない。
+  - **同時発火と仲裁**：同一fixで複数イベントが重なったら最優先の1つだけ鳴らす。再生中波形の優先度と終了時刻を保持し、同等以下の優先度は破棄（キューイングしない）、高優先は割り込む。設定画面のテスト再生（`VibrationController.playTest(spec)`）はマスターOFF・抑止中でも鳴る明示プレビューで、最低優先度として記録されるため実イベントが割り込める。一時停止・停止で再生を打ち切る。
+  - **マスター・抑止・DND**：`vibrationEnabled`（マスター）OFF時は全イベント鳴らさない。他アプリ抑止中は赤新含め全イベントを通知音・TTSとともに抑止する（バイパスしない）。通知チャネルではなく直接 `Vibrator`（`VibratorManager`）で鳴らし（通知権限なし・バナーのみ運用でも鳴る）、`VibrationAttributes.USAGE_NOTIFICATION` でDND・サイレントを迂回しない。権限は通常権限 `VIBRATE` を `feature/tracking` マニフェストへ宣言する（ランタイム要求なし、全フレーバー可）。
+  - **バッジと距離表示**：最寄駅通知・再通知・指定駅接近通知・バナー（常駐通知も）には赤新/黄新/今日新/済バッジを併記し、距離は判定距離ではなく実距離（`NearbyStation.displayDistanceMeters`、指定駅は測地距離を別途計算）を表示する。新駅候補は自動記録直後でも未アクセス用チャネルで通知する。
+  - **バナー表示設定**：背景不透明度（`bannerBackgroundAlphaPercent` 20〜100%、文字・バッジは不透明のまま）と幅（`bannerWidthPercent` 画面幅の50〜100%、中央寄せ）を適用し、駅名は最大2行＋省略。オーバーレイ権限未許可時にHeads-up通知へフォールバックしない（従来どおり）。
+  - **ミニHUD**：当面無効。`MINI_HUD_AVAILABLE=false`（`feature/tracking` overlay）を表示条件に入れ、保存済み `miniHudEnabled=true` でも表示しない（設定値は保持し、設定UI側はグレーアウト）。
 ## 3. Android 17（API 37）対応・Quick Settings Tile・Doze対策
 - **Quick Settings Tile（`TrackingTileService`）**：
   - `Running` / `Paused` 時は即 Pause / Resume トグル。
