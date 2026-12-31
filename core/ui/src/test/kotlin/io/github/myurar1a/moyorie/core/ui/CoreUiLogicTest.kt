@@ -52,7 +52,11 @@ class CoreUiLogicTest {
         assertTrue(PresetLogic.isPresetValue(5, PresetCatalog.bannerDurationSec))
         assertTrue(PresetLogic.isPresetFloat(1.0f, PresetCatalog.ttsSpeechRate))
         assertTrue(PresetLogic.isPresetFloat(0.85f, PresetCatalog.miniHudAlpha))
-        assertTrue(PresetLogic.isPresetFloat(0.18f, PresetCatalog.voronoiAccessedFillOpacity))
+        assertTrue(PresetLogic.isPresetValue(30, PresetCatalog.voronoiAccessedFillOpacityPercent))
+        assertTrue(PresetLogic.isPresetValue(320, PresetCatalog.reNotifyFixedSeconds))
+        assertTrue(PresetLogic.isPresetValue(320, PresetCatalog.reNotifyRandomSeconds))
+        assertTrue(PresetLogic.isPresetValue(96, PresetCatalog.topBarOpacityPercent))
+        assertTrue(PresetLogic.isPresetValue(48, PresetCatalog.navigationBarHeightDp))
     }
 
     @Test

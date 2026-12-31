@@ -474,11 +474,11 @@ class HomeViewModel @Inject constructor(
         updateSettingsOptimistically({ it.copy(voronoiAccessedFillEnabled = enabled) })
     }
 
-    fun setVoronoiAccessedFillColor(colorHex: String, opacity: Float) {
+    fun setVoronoiAccessedFillColor(colorHex: String, opacityPercent: Int) {
         updateSettingsOptimistically({
             it.copy(
                 voronoiAccessedFillColorHex = colorHex,
-                voronoiAccessedFillOpacity = opacity.coerceIn(0.05f, 0.5f),
+                voronoiAccessedFillOpacityPercent = opacityPercent.coerceIn(0, 100),
             )
         })
     }
@@ -1023,9 +1023,12 @@ class HomeViewModel @Inject constructor(
             // it never feeds nearest/nearby/recording decisions above.
             val markerFix = realGpsFix ?: _uiState.value.oneShotFix
 
-            val styleUrl = if (input.isDark) input.settings.darkStyleUrl else input.settings.lightStyleUrl
+            // Map theme is independent of the app theme (UX round 4):
+            // style URL, rail colours and Google scheme follow it.
+            val mapDark = input.settings.mapThemeMode.isDark(input.isDark)
+            val styleUrl = if (mapDark) input.settings.darkStyleUrl else input.settings.lightStyleUrl
             val payload = MapOverlayPayload(
-                isDarkTheme = input.isDark,
+                isDarkTheme = mapDark,
                 styleUrl = styleUrl,
                 styleRetrySequence = input.styleRetrySequence,
                 camera = input.camera,
@@ -1059,7 +1062,7 @@ class HomeViewModel @Inject constructor(
                 stationPinAttrAccessOutlineEnabled = input.settings.stationPinAttrAccessOutlineEnabled,
                 voronoiAccessedFillEnabled = input.settings.voronoiAccessedFillEnabled,
                 voronoiAccessedFillColorHex = input.settings.voronoiAccessedFillColorHex,
-                voronoiAccessedFillOpacity = input.settings.voronoiAccessedFillOpacity,
+                voronoiAccessedFillOpacity = input.settings.voronoiAccessedFillOpacityPercent.coerceIn(0, 100) / 100f,
                 accessedStationIds = if (input.settings.voronoiAccessedFillEnabled) accessedIds else emptySet(),
             )
             ComputedHome(

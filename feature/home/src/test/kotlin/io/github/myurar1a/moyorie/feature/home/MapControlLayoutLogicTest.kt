@@ -24,6 +24,8 @@ class MapControlLayoutLogicTest {
         topClusterTopDp = topClusterTopDp,
         topClusterHeightDp = MapControlLayoutLogic.clusterHeightDp(topButtonCount),
         bottomClusterHeightDp = MapControlLayoutLogic.clusterHeightDp(bottomButtonCount),
+        bottomClusterHeightWithoutFullscreenDp =
+            MapControlLayoutLogic.clusterHeightDp(bottomButtonCount - 1),
         bottomClusterBottomMarginDp = 20f,
         drawerVisibleHeightDp = drawerVisibleHeightDp,
         drawerExpandedHeightDp = drawerExpandedHeightDp,
@@ -38,22 +40,28 @@ class MapControlLayoutLogicTest {
     }
 
     @Test
-    fun normalPortraitKeepsTopEndAndBottom() {
+    fun normalPortraitKeepsBottomAndFullscreenShortcut() {
         val decision = decide()
         assertFalse(decision.topClusterAtStart)
         assertTrue(decision.showBottomCluster)
+        assertTrue(decision.showFullscreenButton)
     }
 
     @Test
-    fun multiWindowAlwaysMovesTopClusterToStart() {
-        // Same roomy geometry as the normal case: only multi-window differs.
+    fun multiWindowDoesNotMoveAnythingMenuIsFixedTopStart() {
+        // UX round 4: menu always top-start, layers/compass top-end,
+        // in split view too; geometry alone decides the bottom cluster.
         val decision = decide(inMultiWindow = true)
-        assertTrue(decision.topClusterAtStart)
+        assertFalse(decision.topClusterAtStart)
         assertTrue(decision.showBottomCluster)
+        assertTrue(decision.showFullscreenButton)
     }
 
     @Test
-    fun shortWindowCollisionMovesTopClusterToStartWithoutMultiWindow() {
+    fun shortWindowDropsOnlyFullscreenShortcut() {
+        // Actual-size judgement: the full cluster would overlap the
+        // top-end cluster, but without the fullscreen shortcut it fits,
+        // so only that button drops (menu tile remains the route).
         val decision = decide(
             containerHeightDp = 350f,
             topClusterTopDp = 12f,
@@ -61,33 +69,26 @@ class MapControlLayoutLogicTest {
             drawerExpandedHeightDp = 0f,
             topObstructionBottomDp = 4f,
         )
-        assertTrue(decision.topClusterAtStart)
         assertTrue(decision.showBottomCluster)
+        assertFalse(decision.showFullscreenButton)
     }
 
     @Test
-    fun halfDrawerCollisionMovesTopClusterButKeepsBottom() {
-        // Drawer at HALF (42% of 800) lifts the bottom cluster into the
-        // tall top cluster; moving the top cluster resolves it.
-        val decision = decide(
-            topButtonCount = 4,
-            drawerVisibleHeightDp = 336f,
-        )
-        assertTrue(decision.topClusterAtStart)
+    fun halfDrawerKeepsBottomWhenItActuallyFits() {
+        val decision = decide(drawerVisibleHeightDp = 336f)
         assertTrue(decision.showBottomCluster)
+        assertTrue(decision.showFullscreenButton)
     }
 
     @Test
-    fun halfDrawerStillOverlappingTopObstructionHidesBottomLast() {
-        // Short window: even after moving the top cluster, the bottom
-        // cluster reaches into the full-width status card.
+    fun halfDrawerOverlappingTopBarHidesBottom() {
         val decision = decide(
             containerHeightDp = 520f,
             drawerVisibleHeightDp = 218f,
             drawerExpandedHeightDp = 374f,
         )
-        assertTrue(decision.topClusterAtStart)
         assertFalse(decision.showBottomCluster)
+        assertFalse(decision.showFullscreenButton)
     }
 
     @Test
@@ -97,28 +98,29 @@ class MapControlLayoutLogicTest {
     }
 
     @Test
-    fun expandedDrawerInMultiWindowMovesTopAndHidesBottom() {
+    fun expandedDrawerInMultiWindowHidesBottom() {
         val decision = decide(inMultiWindow = true, drawerVisibleHeightDp = 576f)
-        assertTrue(decision.topClusterAtStart)
         assertFalse(decision.showBottomCluster)
     }
 
     @Test
-    fun justBelowExpandedKeepsBottomWhenGeometryAllows() {
+    fun justBelowExpandedDropsShortcutButKeepsBottom() {
         // Current height, not settled stage: 700 of 720 expanded is not
-        // expanded-equivalent, and the bottom cluster clears the card.
+        // expanded-equivalent; the shortcut alone does not fit.
         val decision = decide(
             containerHeightDp = 1_000f,
             bottomButtonCount = 2,
             drawerVisibleHeightDp = 700f,
             drawerExpandedHeightDp = 720f,
         )
-        assertTrue(decision.topClusterAtStart)
         assertTrue(decision.showBottomCluster)
+        assertFalse(decision.showFullscreenButton)
     }
 
     @Test
-    fun narrowWindowWhereMovedTopStillOverlapsBottomHidesBottom() {
+    fun widthNoLongerAffectsBottomDecision() {
+        // Menu (start) and bottom cluster (end) never share an x range
+        // decision any more; narrow and wide agree.
         val narrow = decide(
             containerWidthDp = 120f,
             containerHeightDp = 350f,
@@ -127,22 +129,20 @@ class MapControlLayoutLogicTest {
             drawerExpandedHeightDp = 0f,
             topObstructionBottomDp = 4f,
         )
-        assertTrue(narrow.topClusterAtStart)
-        assertFalse(narrow.showBottomCluster)
-
         val wider = decide(
-            containerWidthDp = 200f,
+            containerWidthDp = 400f,
             containerHeightDp = 350f,
             topClusterTopDp = 12f,
             drawerVisibleHeightDp = 0f,
             drawerExpandedHeightDp = 0f,
             topObstructionBottomDp = 4f,
         )
-        assertTrue(wider.topClusterAtStart)
-        assertTrue(wider.showBottomCluster)
+        assertEquals(wider, narrow)
+        assertTrue(narrow.showBottomCluster)
+        assertFalse(narrow.showFullscreenButton)
     }
 
-    // --- Fullscreen staged shrink/hide (round 3) ---
+    // --- Fullscreen staged shrink/hide (round 3, actual-size in round 4) ---
 
     private fun staged(
         available42: Float,
@@ -165,7 +165,6 @@ class MapControlLayoutLogicTest {
         assertEquals(42f, roomy.buttonSizeDp, 0f)
         assertTrue(roomy.showFullscreenButton && roomy.showZoomButtons)
         assertTrue(roomy.showMyLocationButton)
-        assertFalse(roomy.exitPromotedToMenuTop)
 
         val tight = staged(available42 = 191f, available36 = 168f)
         assertEquals(36f, tight.buttonSizeDp, 0f)
@@ -175,30 +174,27 @@ class MapControlLayoutLogicTest {
 
     @Test
     fun fullscreenButtonsHideInOrderFullscreenZoomMyLocation() {
-        // Hide fullscreen first (3 buttons at 36dp = 132), exit promoted.
+        // Hide fullscreen first (3 buttons at 36dp = 132); menu tile remains.
         val noFullscreen = staged(available42 = 100f, available36 = 132f)
         assertFalse(noFullscreen.showFullscreenButton)
         assertTrue(noFullscreen.showZoomButtons)
         assertTrue(noFullscreen.showMyLocationButton)
-        assertTrue(noFullscreen.exitPromotedToMenuTop)
 
         // Then zoom (my-location alone = 36).
         val noZoom = staged(available42 = 100f, available36 = 36f)
         assertFalse(noZoom.showFullscreenButton)
         assertFalse(noZoom.showZoomButtons)
         assertTrue(noZoom.showMyLocationButton)
-        assertTrue(noZoom.exitPromotedToMenuTop)
 
         // Then my-location too; the menu button (not decided here) stays.
         val none = staged(available42 = 100f, available36 = 35f)
         assertFalse(none.showFullscreenButton)
         assertFalse(none.showZoomButtons)
         assertFalse(none.showMyLocationButton)
-        assertTrue(none.exitPromotedToMenuTop)
     }
 
     @Test
-    fun autoFullscreenHasNoBottomExitToPromote() {
+    fun noFullscreenButtonVariantStillStagesZoomAndLocation() {
         val decision = staged(
             available42 = 100f,
             available36 = 100f,
@@ -206,7 +202,6 @@ class MapControlLayoutLogicTest {
             isExit = false,
         )
         assertFalse(decision.showFullscreenButton)
-        assertFalse(decision.exitPromotedToMenuTop)
         // Zoom + my-location at 36dp = 3*36+2*8 = 124 > 100, so zoom hides.
         assertFalse(decision.showZoomButtons)
         assertTrue(decision.showMyLocationButton)

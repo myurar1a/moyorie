@@ -90,6 +90,7 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
         var lastAppliedPayload by remember { mutableStateOf<MapOverlayPayload?>(null) }
         var lastAppliedCommandSequence by remember { mutableStateOf<Long?>(null) }
         var styleGeneration by remember { mutableStateOf(0) }
+        var appliedTopPaddingPx by remember { mutableStateOf(-1) }
 
         val lifecycleBridge = remember(mapView) {
             MiniMapLifecycleBridge(
@@ -201,6 +202,10 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
                         // The app draws its own compass button; the SDK's
                         // built-in compass would duplicate it.
                         map.uiSettings.isCompassEnabled = false
+                        // Centre the camera between the top bar's bottom
+                        // edge and the screen bottom (SDK padding).
+                        appliedTopPaddingPx = latestPayload.viewportTopPaddingPx
+                        map.setPadding(0, appliedTopPaddingPx, 0, 0)
                         // Initial position already reflects the latest camera
                         // state, so any pending command counts as applied.
                         lastAppliedCommandSequence = latestPayload.cameraCommand?.sequence
@@ -248,6 +253,24 @@ class MapLibreMapRenderer @Inject constructor() : MapRenderer {
             },
             update = {
                 val map = mapInstance ?: return@AndroidView
+                if (appliedTopPaddingPx != payload.viewportTopPaddingPx) {
+                    appliedTopPaddingPx = payload.viewportTopPaddingPx
+                    map.setPadding(0, appliedTopPaddingPx, 0, 0)
+                    // Re-centre immediately (fullscreen enter/exit must
+                    // not wait for the next fix or gesture).
+                    val pos = map.cameraPosition
+                    pos.target?.let { target ->
+                        map.moveCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(target)
+                                    .zoom(pos.zoom)
+                                    .bearing(pos.bearing)
+                                    .build(),
+                            ),
+                        )
+                    }
+                }
                 if (requestedStyleUrl != payload.styleUrl ||
                     requestedRetrySequence != payload.styleRetrySequence
                 ) {

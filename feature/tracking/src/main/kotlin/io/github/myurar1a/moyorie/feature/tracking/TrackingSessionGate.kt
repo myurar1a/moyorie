@@ -10,6 +10,7 @@ enum class TrackingCommand {
     STOP,
     REFRESH,
     SPEAK_TEST,
+    DISMISS_MOVEMENT_PROMPT,
     UNKNOWN,
 }
 
@@ -21,6 +22,7 @@ enum class TrackingDecision {
     STOP,
     REFRESH,
     SPEAK_TEST,
+    DISMISS_MOVEMENT_PROMPT,
     IGNORE,
 
     /**
@@ -78,6 +80,11 @@ fun decideTrackingCommand(
     }
     TrackingCommand.SPEAK_TEST -> when (state) {
         TrackingState.Running, TrackingState.Paused -> TrackingDecision.SPEAK_TEST
+        TrackingState.Stopped -> TrackingDecision.IGNORE_AND_STOP_SELF
+    }
+    TrackingCommand.DISMISS_MOVEMENT_PROMPT -> when (state) {
+        TrackingState.Paused -> TrackingDecision.DISMISS_MOVEMENT_PROMPT
+        TrackingState.Running -> TrackingDecision.IGNORE
         TrackingState.Stopped -> TrackingDecision.IGNORE_AND_STOP_SELF
     }
     TrackingCommand.UNKNOWN -> when (state) {

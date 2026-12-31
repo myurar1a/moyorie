@@ -123,14 +123,34 @@ class TrackingForegroundService : Service() {
         val stationId: String,
         val generation: Long,
         val stationSinceMs: Long,
-        val delayMinutes: Int,
+        val delaySeconds: Int,
+        val fireAtMs: Long,
+        /** Timer kept running through a pause (remaining time preserved). */
+        val survivedPause: Boolean = false,
     )
 
     private val reNotifyLock = Any()
     private var pendingReNotify: PendingReNotify? = null
-    private var pendingReNotifyJob: Job? = null
+
+    /**
+     * Single unified pause/reminder loop job (UX round 4): wakes at
+     * whichever comes first, the reminder fire time or the next paused
+     * movement check, so the two never run as competing timers.
+     */
+    private var reminderLoopJob: Job? = null
     private var reNotifyArmSequence: Long = 0L
     private val reNotifyRandom: Random = Random.Default
+
+    // Paused movement-check state (memory only; positions are never
+    // persisted or sent anywhere). Guarded by [reNotifyLock].
+    private var pauseBaselineFix: LocationFix? = null
+    private var pauseBaselineStationId: String? = null
+    private var pauseCandidateStationId: String? = null
+    private var pauseConsecutiveCount: Int = 0
+    private var nextMovementCheckAtMs: Long? = null
+    private var movementPromptActive: Boolean = false
+    private var lastMovementCheckFix: LocationFix? = null
+    private var lastMovementCheckStationId: String? = null
 
     /** When the current nearest station became nearest (elapsed display). */
     @Volatile private var nearestStationSinceMs: Long = 0L
@@ -179,6 +199,32 @@ class TrackingForegroundService : Service() {
                         if (settings.reNotifyMode == ReNotifyMode.OFF) {
                             cancelPendingReNotify()
                         }
+                        val stateNow = trackingStateHolder.snapshot.value.trackingState
+                        if (stateNow == TrackingState.Paused &&
+                            !settings.reNotifyDuringPause
+                        ) {
+                            // Turning pause-continuation OFF discards a
+                            // timer that survived into the pause.
+                            cancelPendingReNotify()
+                        }
+                        if (stateNow == TrackingState.Paused) {
+                            synchronized(reNotifyLock) {
+                                if (settings.pauseMovementCheckEnabled &&
+                                    nextMovementCheckAtMs == null
+                                ) {
+                                    val snapshot = trackingStateHolder.snapshot.value
+                                    pauseBaselineFix = snapshot.lastFix
+                                    pauseBaselineStationId =
+                                        snapshot.nearestStation?.station?.stationId
+                                    nextMovementCheckAtMs = System.currentTimeMillis() +
+                                        PauseMovementPolicy.checkIntervalSeconds(settings) * 1000L
+                                } else if (!settings.pauseMovementCheckEnabled) {
+                                    nextMovementCheckAtMs = null
+                                    movementPromptActive = false
+                                }
+                            }
+                            scheduleReminderLoop()
+                        }
                         if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Stopped) {
                             overlayController.syncMiniHud(this@TrackingForegroundService, settings)
                         }
@@ -204,6 +250,7 @@ class TrackingForegroundService : Service() {
             ACTION_STOP -> TrackingCommand.STOP
             ACTION_REFRESH_FOREGROUND_CAPABILITY -> TrackingCommand.REFRESH
             ACTION_SPEAK_TEST -> TrackingCommand.SPEAK_TEST
+            ACTION_DISMISS_MOVEMENT_PROMPT -> TrackingCommand.DISMISS_MOVEMENT_PROMPT
             else -> TrackingCommand.UNKNOWN
         }
         val trigger = parseStartTrigger(intent?.getStringExtra(EXTRA_START_TRIGGER))
@@ -224,6 +271,7 @@ class TrackingForegroundService : Service() {
             TrackingDecision.PAUSE -> pauseTracking()
             TrackingDecision.STOP -> stopTracking()
             TrackingDecision.REFRESH -> refreshForegroundCapability()
+            TrackingDecision.DISMISS_MOVEMENT_PROMPT -> dismissMovementPrompt()
             TrackingDecision.SPEAK_TEST -> speakTest(
                 intent?.getStringExtra(EXTRA_TEST_UTTERANCE)
                     ?: "moyorie の音声テストです。位置情報フォアグラウンドサービスから再生しています。",
@@ -251,6 +299,7 @@ class TrackingForegroundService : Service() {
     override fun onDestroy() {
         sessionGate.advance()
         cancelPendingReNotify()
+        clearPauseMovementCheck()
         locationStreamJob?.cancel()
         locationStreamJob = null
         if (screenReceiverRegistered) {
@@ -295,6 +344,7 @@ class TrackingForegroundService : Service() {
     private fun startTracking(trigger: StartTrigger) {
         sessionGate.advance()
         cancelPendingReNotify()
+        clearPauseMovementCheck()
         nearestStationSinceMs = 0L
         newStationDetectionTracker.reset()
         lastNearestNewStationState = null
@@ -337,10 +387,39 @@ class TrackingForegroundService : Service() {
     private fun pauseTracking() {
         if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Running) return
         // Per docs/03 §2: NEVER call stopForeground() on Pause; keep WIU, previous station, cooldowns, hysteresis.
-        sessionGate.advance()
-        // The re-notify timer is discarded on Pause and re-armed by the
-        // first fix after Resume (no pending timer -> ARM in decideOnFix).
-        cancelPendingReNotify()
+        val pauseGeneration = sessionGate.advance()
+        // Reminder during pause (opt-in): the pending timer keeps its
+        // remaining time and fires while paused. Otherwise it is
+        // discarded and re-armed by the first fix after Resume.
+        val settings = currentSettings
+        synchronized(reNotifyLock) {
+            val pending = pendingReNotify
+            if (pending != null && settings.reNotifyDuringPause &&
+                settings.reNotifyMode != ReNotifyMode.OFF
+            ) {
+                pendingReNotify = pending.copy(
+                    generation = pauseGeneration,
+                    survivedPause = true,
+                )
+            } else {
+                pendingReNotify = null
+            }
+            val snapshot = trackingStateHolder.snapshot.value
+            pauseBaselineFix = snapshot.lastFix
+            pauseBaselineStationId = snapshot.nearestStation?.station?.stationId
+            pauseCandidateStationId = null
+            pauseConsecutiveCount = 0
+            movementPromptActive = false
+            lastMovementCheckFix = null
+            lastMovementCheckStationId = null
+            nextMovementCheckAtMs = if (settings.pauseMovementCheckEnabled) {
+                System.currentTimeMillis() +
+                    PauseMovementPolicy.checkIntervalSeconds(settings) * 1000L
+            } else {
+                null
+            }
+        }
+        scheduleReminderLoop()
         locationStreamJob?.cancel()
         locationStreamJob = null
         ttsController.stop()
@@ -361,6 +440,15 @@ class TrackingForegroundService : Service() {
     private fun resumeTracking(clearAudioRestriction: Boolean) {
         if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Paused) return
         sessionGate.advance()
+        synchronized(reNotifyLock) {
+            nextMovementCheckAtMs = null
+            pauseBaselineFix = null
+            pauseBaselineStationId = null
+            pauseCandidateStationId = null
+            pauseConsecutiveCount = 0
+            movementPromptActive = false
+        }
+        scheduleReminderLoop()
         if (clearAudioRestriction && isAudioHardeningRestricted) {
             isAudioHardeningRestricted = false
         }
@@ -385,6 +473,7 @@ class TrackingForegroundService : Service() {
         }
         val stopGeneration = sessionGate.advance()
         cancelPendingReNotify()
+        clearPauseMovementCheck()
         nearestStationSinceMs = 0L
         locationStreamJob?.cancel()
         locationStreamJob = null
@@ -717,6 +806,7 @@ class TrackingForegroundService : Service() {
                     pendingStationId = pending?.stationId,
                     pendingGeneration = pending?.generation,
                     currentGeneration = token,
+                    pendingSurvivedPause = pending?.survivedPause == true,
                 )
             ) {
                 ReNotifyArmAction.ARM -> armReNotify(
@@ -725,7 +815,16 @@ class TrackingForegroundService : Service() {
                     stationSinceMs = nearestStationSinceMs,
                     settings = settings,
                 )
-                ReNotifyArmAction.KEEP -> Unit
+                ReNotifyArmAction.KEEP -> {
+                    // Adopt the resume generation; remaining time is
+                    // preserved via the absolute fire time.
+                    synchronized(reNotifyLock) {
+                        pendingReNotify = pendingReNotify?.copy(
+                            generation = token,
+                            survivedPause = false,
+                        )
+                    }
+                }
                 ReNotifyArmAction.CANCEL -> cancelPendingReNotify()
             }
 
@@ -805,9 +904,9 @@ class TrackingForegroundService : Service() {
      * Arms the single pending re-notify timer, replacing any previous one.
      * The interval is resolved (and, in RANDOM mode, drawn) at arm time, so
      * setting changes apply from the next arm and every repeat re-draws.
-     * The timer lives in the service scope: Pause/Stop/kill discard it and
-     * nothing is persisted, so a dead session never re-notifies a stale
-     * station. No exact-alarm permission is needed at minute granularity.
+     * The timer lives in the service scope: Stop/kill discard it (Pause
+     * only when pause-continuation is OFF) and nothing is persisted, so
+     * a dead session never re-notifies a stale station.
      */
     private fun armReNotify(
         stationId: String,
@@ -815,46 +914,189 @@ class TrackingForegroundService : Service() {
         stationSinceMs: Long,
         settings: AppSettings,
     ) {
-        val delayMinutes = ReNotifyPolicy.nextDelayMinutes(settings, reNotifyRandom)
-        if (delayMinutes == null) {
+        val delaySeconds = ReNotifyPolicy.nextDelaySeconds(settings, reNotifyRandom)
+        if (delaySeconds == null) {
             cancelPendingReNotify()
             return
         }
         synchronized(reNotifyLock) {
-            pendingReNotifyJob?.cancel()
             val armId = ++reNotifyArmSequence
             pendingReNotify = PendingReNotify(
                 armId = armId,
                 stationId = stationId,
                 generation = generation,
                 stationSinceMs = stationSinceMs,
-                delayMinutes = delayMinutes,
+                delaySeconds = delaySeconds,
+                fireAtMs = System.currentTimeMillis() + delaySeconds * 1000L,
             )
-            pendingReNotifyJob = serviceScope.launch {
-                delay(delayMinutes.toLong() * 60_000L)
-                onReNotifyTimerFired(armId)
+        }
+        scheduleReminderLoop()
+    }
+
+    private fun cancelPendingReNotify() {
+        synchronized(reNotifyLock) { pendingReNotify = null }
+        scheduleReminderLoop()
+    }
+
+    private fun clearPauseMovementCheck() {
+        synchronized(reNotifyLock) {
+            nextMovementCheckAtMs = null
+            pauseBaselineFix = null
+            pauseBaselineStationId = null
+            pauseCandidateStationId = null
+            pauseConsecutiveCount = 0
+            movementPromptActive = false
+            lastMovementCheckFix = null
+            lastMovementCheckStationId = null
+        }
+        scheduleReminderLoop()
+    }
+
+    /**
+     * (Re)schedules the single unified loop job to wake at the earlier
+     * of the reminder fire time and the next movement check.
+     */
+    private fun scheduleReminderLoop() {
+        val wakeAtMs = synchronized(reNotifyLock) {
+            reminderLoopJob?.cancel()
+            reminderLoopJob = null
+            listOfNotNull(pendingReNotify?.fireAtMs, nextMovementCheckAtMs)
+                .minOrNull()
+        } ?: return
+        val delayMs = (wakeAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val job = serviceScope.launch {
+            delay(delayMs)
+            onReminderLoopWake()
+        }
+        synchronized(reNotifyLock) { reminderLoopJob = job }
+    }
+
+    private suspend fun onReminderLoopWake() {
+        val nowMs = System.currentTimeMillis()
+        val state = trackingStateHolder.snapshot.value.trackingState
+        val checkDue = synchronized(reNotifyLock) {
+            nextMovementCheckAtMs?.let { it <= nowMs } == true
+        }
+        if (checkDue && state == TrackingState.Paused) {
+            runPauseMovementCheck()
+        }
+        val pending = synchronized(reNotifyLock) { pendingReNotify }
+        if (pending != null && pending.fireAtMs <= System.currentTimeMillis()) {
+            onReNotifyTimerFired(pending.armId)
+        }
+        scheduleReminderLoop()
+    }
+
+    /**
+     * One paused movement check: a single one-shot fix compared with
+     * the pause baseline (memory only). Detection either auto-resumes
+     * (opt-in) or posts a prompt notification sharing the reminder's
+     * notification ID, so the two replace rather than stack.
+     */
+    private suspend fun runPauseMovementCheck() {
+        val settings = currentSettings
+        synchronized(reNotifyLock) {
+            nextMovementCheckAtMs = System.currentTimeMillis() +
+                PauseMovementPolicy.checkIntervalSeconds(settings) * 1000L
+        }
+        if (!settings.pauseMovementCheckEnabled) return
+        val fix = locationSource.getCurrentLocation(10_000L) ?: return
+        if (trackingStateHolder.snapshot.value.trackingState != TrackingState.Paused) {
+            return
+        }
+        val grid = stationCatalogProvider.getOrLoadGrid()
+        val nearest = if (grid.activeStations.isEmpty()) {
+            null
+        } else {
+            NearbyStationResolver.resolve(
+                grid = grid,
+                lat = fix.lat,
+                lng = fix.lng,
+                config = NearbyQueryConfig(
+                    limitType = NearbyLimitType.COUNT,
+                    count = 1,
+                    distanceMode = settings.distanceMode,
+                ),
+            ).firstOrNull()
+        }
+        val baseline = synchronized(reNotifyLock) { pauseBaselineFix }
+        if (baseline == null) {
+            // No fix at pause time: this check becomes the baseline.
+            synchronized(reNotifyLock) {
+                pauseBaselineFix = fix
+                pauseBaselineStationId = nearest?.station?.stationId
+                lastMovementCheckFix = fix
+                lastMovementCheckStationId = nearest?.station?.stationId
+            }
+            return
+        }
+        val rawDistance = DistanceCalculators.geodesic.distanceMeters(
+            baseline.lat, baseline.lng, fix.lat, fix.lng,
+        )
+        val (candidate, consecutive) = synchronized(reNotifyLock) {
+            pauseCandidateStationId to pauseConsecutiveCount
+        }
+        val baselineStationId = synchronized(reNotifyLock) { pauseBaselineStationId }
+        val result = PauseMovementPolicy.evaluate(
+            rawDistanceMeters = rawDistance,
+            baselineAccuracyMeters = baseline.accuracyMeters,
+            fixAccuracyMeters = fix.accuracyMeters,
+            thresholdMeters = settings.pauseMovementThresholdMeters,
+            baselineStationId = baselineStationId,
+            currentStationId = nearest?.station?.stationId,
+            previousCandidateStationId = candidate,
+            previousConsecutiveCount = consecutive,
+        )
+        synchronized(reNotifyLock) {
+            pauseCandidateStationId = result.candidateStationId
+            pauseConsecutiveCount = result.consecutiveStationChangeCount
+            lastMovementCheckFix = fix
+            lastMovementCheckStationId = nearest?.station?.stationId
+        }
+        if (!result.detected) return
+        val nowMs = System.currentTimeMillis()
+        val suppressed = settings.suppressWhenTargetAppForeground &&
+            foregroundAppMonitor.isTargetAppForeground(settings.targetAppPackages, nowMs)
+        if (settings.pauseMovementAutoResume) {
+            // Normal resume path; stations passed while paused are not
+            // recorded (stated in the setting description).
+            resumeTracking(clearAudioRestriction = false)
+            TrackingNotifications.postMovementResumedNotification(this, suppressed)
+        } else {
+            val alreadyPrompted = synchronized(reNotifyLock) { movementPromptActive }
+            if (!alreadyPrompted) {
+                synchronized(reNotifyLock) { movementPromptActive = true }
+                TrackingNotifications.postMovementPromptNotification(
+                    context = this,
+                    nearest = nearest,
+                    silent = suppressed,
+                )
             }
         }
     }
 
-    private fun cancelPendingReNotify() {
+    /** "このまま一時停止": re-baseline here so only further movement prompts. */
+    private fun dismissMovementPrompt() {
         synchronized(reNotifyLock) {
-            pendingReNotifyJob?.cancel()
-            pendingReNotifyJob = null
-            pendingReNotify = null
+            movementPromptActive = false
+            pauseBaselineFix = lastMovementCheckFix ?: pauseBaselineFix
+            pauseBaselineStationId =
+                lastMovementCheckStationId ?: pauseBaselineStationId
+            pauseCandidateStationId = null
+            pauseConsecutiveCount = 0
         }
+        TrackingNotifications.cancelStationNotification(this)
     }
 
     /**
-     * Clears the pending record if it is still [armId], without cancelling
-     * the job (the caller is that job). A stale record must not linger:
-     * decideOnFix would otherwise KEEP a timer that already fired.
+     * Clears the pending record if it is still [armId]. A stale record
+     * must not linger: decideOnFix would otherwise KEEP a timer that
+     * already fired.
      */
     private fun clearPendingReNotifyIfArm(armId: Long) {
         synchronized(reNotifyLock) {
             if (pendingReNotify?.armId == armId) {
                 pendingReNotify = null
-                pendingReNotifyJob = null
             }
         }
     }
@@ -866,6 +1108,7 @@ class TrackingForegroundService : Service() {
         val settings = currentSettings
         val snapshot = trackingStateHolder.snapshot.value
         val nearest = snapshot.nearestStation
+        val isPaused = snapshot.trackingState == TrackingState.Paused
         val shouldFire = nearest != null && ReNotifyPolicy.shouldFire(
             mode = settings.reNotifyMode,
             isRunning = snapshot.trackingState == TrackingState.Running,
@@ -873,6 +1116,8 @@ class TrackingForegroundService : Service() {
             currentNearestStationId = nearest.station.stationId,
             pendingGeneration = pending.generation,
             currentGeneration = sessionGate.current(),
+            isPaused = isPaused,
+            continueDuringPause = settings.reNotifyDuringPause,
         )
         if (!shouldFire || nearest == null) {
             clearPendingReNotifyIfArm(armId)
@@ -894,8 +1139,10 @@ class TrackingForegroundService : Service() {
             // Re-check under the gate: fix commits update the nearest station
             // under the same lock, so this cannot race a station change.
             val currentNearest = trackingStateHolder.snapshot.value.nearestStation
+            val stateNow = trackingStateHolder.snapshot.value.trackingState
             if (currentNearest?.station?.stationId != pending.stationId ||
-                trackingStateHolder.snapshot.value.trackingState != TrackingState.Running
+                (stateNow != TrackingState.Running &&
+                    !(stateNow == TrackingState.Paused && settings.reNotifyDuringPause))
             ) {
                 clearPendingReNotifyIfArm(armId)
                 return@commitIfCurrent
@@ -911,6 +1158,7 @@ class TrackingForegroundService : Service() {
                 distinctAccessNotification = settings.distinctAccessNotification,
                 silent = suppressed,
                 elapsedMinutes = ReNotifyPolicy.elapsedMinutes(pending.stationSinceMs, nowMs),
+                isPaused = stateNow == TrackingState.Paused,
                 newStationState = newStationState,
             )
             // Re-classified detection (month/day boundary) outranks the
@@ -926,7 +1174,11 @@ class TrackingForegroundService : Service() {
                 settings,
                 suppressed,
             )
-            if (settings.reNotifyWithBannerAndTts) {
+            // Banner/TTS are suppressed while paused; vibration above
+            // still plays (including month-boundary upgrade).
+            if (settings.reNotifyWithBannerAndTts &&
+                stateNow == TrackingState.Running
+            ) {
                 if (settings.bannerOverlayEnabled) {
                     overlayController.showBanner(
                         serviceContext = this,
@@ -1133,6 +1385,8 @@ class TrackingForegroundService : Service() {
         const val ACTION_STOP = "io.github.myurar1a.moyorie.action.STOP"
         const val ACTION_REFRESH_FOREGROUND_CAPABILITY = "io.github.myurar1a.moyorie.action.REFRESH_FOREGROUND_CAPABILITY"
         const val ACTION_SPEAK_TEST = "io.github.myurar1a.moyorie.action.SPEAK_TEST"
+        const val ACTION_DISMISS_MOVEMENT_PROMPT =
+            "io.github.myurar1a.moyorie.action.DISMISS_MOVEMENT_PROMPT"
         const val EXTRA_START_TRIGGER = "extra_start_trigger"
         const val EXTRA_TEST_UTTERANCE = "extra_test_utterance"
 

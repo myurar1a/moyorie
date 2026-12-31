@@ -73,9 +73,31 @@ object PresetCatalog {
         0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 30, 45, 60,
     )
 
-    /** Fixed re-notification interval steps, minutes. Default 5. */
+    /** Fixed reminder interval steps, minutes (legacy mirror). Default 5. */
     val reNotifyFixedMinutes: List<Int> = listOf(
         1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30,
+    )
+
+    /** Fixed reminder interval steps, seconds. Default 300 (5min); includes 320 (5min20s). */
+    val reNotifyFixedSeconds: List<Int> = listOf(
+        60, 120, 180, 240, 300, 320, 360, 480, 600, 900, 1200, 1800,
+    )
+
+    /** Random reminder interval steps, seconds (same steps, incl. 320). */
+    val reNotifyRandomSeconds: List<Int> = reNotifyFixedSeconds
+
+    /** Top bar opacity presets, percent. Default 96. */
+    val topBarOpacityPercent: List<Int> = listOf(30, 50, 70, 85, 96, 100)
+
+    /** Navigation bar height presets, dp. Default 48. */
+    val navigationBarHeightDp: List<Int> = listOf(40, 48, 56, 64)
+
+    /** Paused movement-check interval steps, seconds. */
+    val pauseMovementCheckIntervalSeconds: List<Int> = reNotifyFixedSeconds
+
+    /** Paused movement threshold steps, m. Default 100. */
+    val pauseMovementThresholdMeters: List<Int> = listOf(
+        30, 50, 75, 100, 150, 200, 300, 500, 1000,
     )
 
     /**
@@ -106,9 +128,9 @@ object PresetCatalog {
         0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.75f, 0.8f, 0.85f, 0.9f, 0.95f, 1.0f,
     )
 
-    /** Accessed-area fill opacity. Default 0.18. */
-    val voronoiAccessedFillOpacity: List<Float> = listOf(
-        0.05f, 0.08f, 0.10f, 0.12f, 0.15f, 0.18f, 0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.50f,
+    /** Accessed-area fill opacity percent steps. Default 30. */
+    val voronoiAccessedFillOpacityPercent: List<Int> = listOf(
+        10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70,
     )
 
     /** Accessed-area fill color presets: hex to display label. */

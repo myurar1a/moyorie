@@ -127,6 +127,7 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
         var lastAppliedPayload by remember { mutableStateOf<MapOverlayPayload?>(null) }
         var lastAppliedCommandSequence by remember { mutableStateOf<Long?>(null) }
         var appliedColorSchemeDark by remember { mutableStateOf<Boolean?>(null) }
+        var appliedTopPaddingPx by remember { mutableStateOf(-1) }
         // Overlay objects kept per layer group so an update only removes and
         // re-adds the groups whose inputs changed, instead of clear() +
         // re-adding every polyline/polygon/circle on every recomposition.
@@ -210,6 +211,8 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
                         // The app draws its own compass button; the SDK's
                         // built-in compass would duplicate it.
                         gMap.uiSettings.isCompassEnabled = false
+                        appliedTopPaddingPx = latestPayload.viewportTopPaddingPx
+                        gMap.setPadding(0, appliedTopPaddingPx, 0, 0)
                         // Initial position already reflects the latest camera
                         // state, so any pending command counts as applied.
                         lastAppliedCommandSequence = latestPayload.cameraCommand?.sequence
@@ -256,6 +259,14 @@ class GoogleMapRenderer @Inject constructor() : MapRenderer {
             },
             update = {
                 val gMap = googleMap ?: return@AndroidView
+                if (appliedTopPaddingPx != payload.viewportTopPaddingPx) {
+                    appliedTopPaddingPx = payload.viewportTopPaddingPx
+                    gMap.setPadding(0, appliedTopPaddingPx, 0, 0)
+                    // Re-centre immediately on fullscreen enter/exit.
+                    gMap.moveCamera(
+                        CameraUpdateFactory.newCameraPosition(gMap.cameraPosition),
+                    )
+                }
                 if (appliedColorSchemeDark != payload.isDarkTheme) {
                     appliedColorSchemeDark = payload.isDarkTheme
                     gMap.mapColorScheme = if (payload.isDarkTheme) MapColorScheme.DARK else MapColorScheme.LIGHT

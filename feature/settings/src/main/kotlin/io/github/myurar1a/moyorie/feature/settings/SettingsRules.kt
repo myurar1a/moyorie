@@ -90,11 +90,17 @@ object SettingsRules {
      * Bounds are minutes in 1..120 and the lower bound must be strictly
      * below the upper bound.
      */
-    fun validateReNotifyRandomRange(minMinutes: Int, maxMinutes: Int): String? = when {
-        minMinutes !in 1..120 || maxMinutes !in 1..120 ->
-            "再通知の間隔は1〜120分で設定してください"
-        minMinutes >= maxMinutes ->
-            "下限は上限より小さい値にしてください（現在: 下限${minMinutes}分 / 上限${maxMinutes}分）"
+    fun validateReNotifyRandomRange(minMinutes: Int, maxMinutes: Int): String? =
+        validateReNotifyRandomRangeSeconds(minMinutes * 60, maxMinutes * 60)
+
+    /** Seconds version (UX round 4): bounds are 1s..120min, min < max. */
+    fun validateReNotifyRandomRangeSeconds(minSeconds: Int, maxSeconds: Int): String? = when {
+        minSeconds !in 1..7200 || maxSeconds !in 1..7200 ->
+            "リマインダ通知の間隔は1秒〜120分で設定してください"
+        minSeconds >= maxSeconds ->
+            "下限は上限より小さい値にしてください" +
+                "（現在: 下限${SettingsDescriptions.formatSeconds(minSeconds)} / " +
+                "上限${SettingsDescriptions.formatSeconds(maxSeconds)}）"
         else -> null
     }
 

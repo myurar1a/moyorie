@@ -24,7 +24,7 @@ class UxModelTest {
         assertEquals(true, s.stationPinAttrAccessOutlineEnabled)
         assertEquals(false, s.voronoiAccessedFillEnabled)
         assertEquals("#43A047", s.voronoiAccessedFillColorHex)
-        assertEquals(0.18f, s.voronoiAccessedFillOpacity)
+        assertEquals(30, s.voronoiAccessedFillOpacityPercent)
         assertEquals(true, s.fullscreenAutoInMultiWindow)
         assertEquals(true, s.zoomButtonsVisible)
         assertEquals(false, s.trackLogSyncIntervalWithLocation)
@@ -68,7 +68,7 @@ class UxModelTest {
             stationPinAttrAccessOutlineEnabled = false,
             voronoiAccessedFillEnabled = true,
             voronoiAccessedFillColorHex = "#8E24AA",
-            voronoiAccessedFillOpacity = 0.3f,
+            voronoiAccessedFillOpacityPercent = 45,
             fullscreenAutoInMultiWindow = false,
             zoomButtonsVisible = false,
             trackLogSyncIntervalWithLocation = true,

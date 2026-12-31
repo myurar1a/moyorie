@@ -54,7 +54,17 @@ object SettingsDescriptions {
     const val MAP_ENGINE =
         "地図の表示エンジンです。MapLibreはオフライン寄り、Google MapsはGoogleの地図を使います。"
     const val THEME_MODE =
-        "アプリ全体の明るさです。地図のスタイルも連動します。"
+        "アプリ全体の明るさです。地図の明るさは「地図テーマ」で別に設定できます。"
+    const val MAP_THEME_MODE =
+        "地図だけの明るさです。「アプリテーマに合わせる」ではアプリテーマに連動し、ライト／ダークでは地図スタイル・JR線の色・Google Mapsの配色を固定します。"
+    const val KEEP_SCREEN_ON =
+        "測位中（アプリ表示中・全タブ）だけ画面を消灯させません。一時停止・停止で解除されます。追加の権限は不要です。"
+    const val TOP_BAR =
+        "探索タブ上部バー（フルスクリーンの細バー含む）の背景色と不透明度です。文字色は読みやすい方を自動で選び、不透明度50%未満では文字の影とアイコンの下地で読みやすさを補います。"
+    const val NAV_BAR_HEIGHT =
+        "下部ナビゲーションバーの高さです。マルチウィンドウ（分割）表示のときだけ一段低くなります。"
+    const val NAV_BAR_LABELS =
+        "ナビゲーションバーに「探索／記録／設定」のラベルを表示します。"
     const val STYLE_URL =
         "MapLibreで使う地図スタイルのURLです。変更すると、そのホストへ表示範囲に対応するタイル要求が送信されます。"
     const val STATION_PIN_COLOR =
@@ -80,21 +90,33 @@ object SettingsDescriptions {
 
     // 5. Notifications & suppression
     const val RENOTIFY_COOLDOWN =
-        "同じ駅を短時間に何度も通知しないための間隔です。「常に」は毎回通知します。再通知の間隔とは独立した設定で、連動しません。"
+        "同じ駅を短時間に何度も通知しないための間隔です。「常に」は毎回通知します。リマインダ通知の間隔とは独立した設定で、連動しません。"
     const val RENOTIFY =
         "同じ駅が最寄りのまま一定時間が過ぎたら、もう一度通知します。駅メモで同じ駅に留まる間の再アクセスの目安になります。"
     const val RENOTIFY_FIXED =
-        "最寄駅になってからこの時間が過ぎるごとに再通知します。"
+        "最寄駅になってからこの時間が過ぎるごとにリマインダ通知します。カスタムは総秒数で1秒刻みです。"
     const val RENOTIFY_RANDOM =
-        "再通知までの時間は、下限〜上限の間で毎回ランダムに決まります。"
+        "リマインダ通知までの時間は、下限〜上限の間で毎回ランダムに決まります。"
     const val RENOTIFY_BANNER_TTS =
-        "再通知のときに、通知だけでなくバナー表示と音声読み上げも行います。"
+        "リマインダ通知のときに、通知だけでなくバナー表示と音声読み上げも行います。"
+    const val RENOTIFY_DURING_PAUSE =
+        "一時停止中もリマインダ通知の残り時間を進め、時間になったら通知します（位置は更新されません）。バナーと読み上げは一時停止中は出ません。"
+    const val PAUSE_MOVEMENT_CHECK =
+        "一時停止中に定期的に単発測位し、移動していたら知らせます。位置は端末のメモリ内でのみ使い、保存・送信しません。"
+    const val PAUSE_MOVEMENT_SYNC =
+        "移動確認の間隔をリマインダ通知の間隔と同期します。OFFでは個別に間隔を設定できます。"
+    const val PAUSE_MOVEMENT_INTERVAL =
+        "一時停止中の移動確認を行う間隔です。"
+    const val PAUSE_MOVEMENT_THRESHOLD =
+        "一時停止した位置からこの距離を超えて移動したら検知します（測位精度の分を差し引いて判定します）。"
+    const val PAUSE_MOVEMENT_AUTO_RESUME =
+        "移動を検知したら自動で測位を再開します。OFFでは通知で再開を促すだけです。自動再開でも、一時停止中に通過した経由駅は記録されません。"
     const val DISTINCT_ACCESS_SOUND =
         "アクセス済み駅と未アクセス駅で通知音を変えます。"
     const val DEFAULT_TARGET_RADIUS =
         "指定駅に近づいたことを知らせる既定の距離です。"
     const val VIBRATION =
-        "指定駅接近・赤新・黄新・今日新・最寄駅変更・再通知のときに振動で知らせます。イベントごとにパターンを設定でき、対象アプリ起動中の抑止設定に従います。"
+        "指定駅接近・赤新・黄新・今日新・最寄駅変更・リマインダ通知のときに振動で知らせます。イベントごとにパターンを設定でき、対象アプリ起動中の抑止設定に従います。"
 
     // 6. TTS
     const val TTS =
@@ -167,10 +189,12 @@ object SettingsDescriptions {
 
     fun summaryNotifications(s: AppSettings): String {
         val renotify = when (s.reNotifyMode) {
-            ReNotifyMode.OFF -> "再通知OFF"
-            ReNotifyMode.FIXED -> "再通知${s.reNotifyFixedMinutes}分"
-            ReNotifyMode.RANDOM ->
-                "再通知${s.reNotifyRandomMinMinutes}〜${s.reNotifyRandomMaxMinutes}分"
+            ReNotifyMode.OFF -> "リマインダOFF"
+            ReNotifyMode.FIXED -> "リマインダ${formatSeconds(s.reNotifyFixedSecondsResolved())}"
+            ReNotifyMode.RANDOM -> {
+                val range = s.reNotifyRandomSecondsResolved()
+                "リマインダ${formatSeconds(range.first)}〜${formatSeconds(range.last)}"
+            }
         }
         val vibration = if (s.vibrationEnabled) {
             "バイブ${VibrationSpecText.summary(s.resolvedVibrationCommon())}"
@@ -178,6 +202,19 @@ object SettingsDescriptions {
             "バイブOFF"
         }
         return "$renotify／$vibration／抑止${onOff(s.suppressWhenTargetAppForeground)}"
+    }
+
+    fun summaryLayout(s: AppSettings): String =
+        "ナビ${s.navigationBarHeightDp}dp／上部バー${s.topBarOpacityPercent}%"
+
+    /** "5分20秒" / "45秒" / "2分" style for reminder intervals. */
+    fun formatSeconds(totalSeconds: Int): String {
+        val sec = totalSeconds.coerceAtLeast(0)
+        return when {
+            sec < 60 -> "${sec}秒"
+            sec % 60 == 0 -> "${sec / 60}分"
+            else -> "${sec / 60}分${sec % 60}秒"
+        }
     }
 
     fun summaryTts(s: AppSettings): String =

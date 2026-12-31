@@ -38,6 +38,26 @@ enum class ThemeMode {
     DARK,
 }
 
+/**
+ * Map-only theme, independent of the app theme ([ThemeMode]).
+ * [FOLLOW_APP] (default) mirrors the app theme; LIGHT/DARK pin the map
+ * style, rail colours and Google colour scheme regardless of the app.
+ */
+@Serializable
+enum class MapThemeMode {
+    FOLLOW_APP,
+    LIGHT,
+    DARK,
+    ;
+
+    /** Whether the map renders dark, given the resolved app theme. */
+    fun isDark(appDark: Boolean): Boolean = when (this) {
+        FOLLOW_APP -> appDark
+        LIGHT -> false
+        DARK -> true
+    }
+}
+
 @Serializable
 enum class TtsTargetFilter {
     ALL,
@@ -156,6 +176,7 @@ data class AppSettings(
     val lightStyleUrl: String = DEFAULT_LIGHT_STYLE_URL,
     val darkStyleUrl: String = DEFAULT_DARK_STYLE_URL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val mapThemeMode: MapThemeMode = MapThemeMode.FOLLOW_APP,
     val showVoronoi: Boolean = true,
     val showRadarCircles: Boolean = false,
     val distanceCircleIntervalMeters: Int = 500,
@@ -211,7 +232,10 @@ data class AppSettings(
     val stationPinAttrAccessOutlineEnabled: Boolean = true,
     val voronoiAccessedFillEnabled: Boolean = false,
     val voronoiAccessedFillColorHex: String = "#43A047",
+    /** Legacy float opacity; superseded by [voronoiAccessedFillOpacityPercent] (old value is reset). */
     val voronoiAccessedFillOpacity: Float = 0.18f,
+    /** Accessed-area fill opacity percent (0..100, UX round 4). */
+    val voronoiAccessedFillOpacityPercent: Int = 30,
     /** Dual Voronoi boundary display: game-spec and/or real-distance lines. */
     val voronoiShowGameSpec: Boolean = true,
     val voronoiShowRealDistance: Boolean = false,
@@ -221,6 +245,33 @@ data class AppSettings(
     val zoomButtonsVisible: Boolean = true,
     /** When true, track-log min interval follows [minIntervalMs]. */
     val trackLogSyncIntervalWithLocation: Boolean = false,
+    // Reminder seconds (UX round 4). Null in settings saved before this
+    // schema: [normalized] derives them from the legacy minute fields and
+    // mirrors back (rounded minutes) for downgrade compatibility.
+    val reNotifyFixedSeconds: Int? = null,
+    val reNotifyRandomMinSeconds: Int? = null,
+    val reNotifyRandomMaxSeconds: Int? = null,
+    /** Keep the reminder timer running (and firing) while paused. */
+    val reNotifyDuringPause: Boolean = false,
+    // Paused movement check (UX round 4): periodic one-shot fixes while
+    // paused. Position stays in memory only, never persisted/sent.
+    val pauseMovementCheckEnabled: Boolean = false,
+    /** True: check interval follows the reminder interval. */
+    val pauseMovementCheckSyncWithReminder: Boolean = true,
+    val pauseMovementCheckIntervalSeconds: Int = 300,
+    val pauseMovementThresholdMeters: Int = 100,
+    /** True: auto-resume on detection; false: only prompt via notification. */
+    val pauseMovementAutoResume: Boolean = false,
+    // Layout & appearance (UX round 4)
+    /** Top status bar background "#RRGGBB"; null = theme default surface. */
+    val topBarBackgroundColorHex: String? = null,
+    /** Top bar background opacity percent (0..100); text stays opaque. */
+    val topBarOpacityPercent: Int = 96,
+    /** Bottom navigation bar height in dp (custom range 36..80). */
+    val navigationBarHeightDp: Int = 48,
+    val navigationBarShowLabels: Boolean = false,
+    /** FLAG_KEEP_SCREEN_ON while tracking (Running only). */
+    val keepScreenOnWhileTracking: Boolean = false,
     // Privilege (used only in privileged variants)
     val privilegeBackend: PrivilegeBackend = PrivilegeBackend.AUTO,
     val autoStartOnBoot: Boolean = false,
@@ -246,18 +297,46 @@ data class AppSettings(
                 VibrationSpec(VibrationPattern.SHORT, vibrationRepeatCount.coerceIn(1, 5))
             else -> VibrationSpec(vibrationPattern, 1)
         }).sanitized()
+        // Reminder seconds migration: derive from legacy minutes when
+        // absent, otherwise mirror rounded minutes back for downgrade.
+        val fixedSeconds = (reNotifyFixedSeconds ?: reNotifyFixedMinutes * 60)
+            .coerceIn(1, 120 * 60)
+        var randomMinSeconds = (reNotifyRandomMinSeconds ?: reNotifyRandomMinMinutes * 60)
+            .coerceIn(1, 120 * 60 - 1)
+        var randomMaxSeconds = (reNotifyRandomMaxSeconds ?: reNotifyRandomMaxMinutes * 60)
+            .coerceIn(randomMinSeconds + 1, 120 * 60)
+        if (randomMaxSeconds <= randomMinSeconds) {
+            randomMinSeconds = (randomMaxSeconds - 1).coerceAtLeast(1)
+        }
         return copy(
+            reNotifyFixedSeconds = fixedSeconds,
+            reNotifyRandomMinSeconds = randomMinSeconds,
+            reNotifyRandomMaxSeconds = randomMaxSeconds,
+            reNotifyFixedMinutes = ((fixedSeconds + 30) / 60).coerceIn(1, 120),
+            reNotifyRandomMinMinutes = ((randomMinSeconds + 30) / 60).coerceIn(1, 119),
+            reNotifyRandomMaxMinutes = ((randomMaxSeconds + 30) / 60)
+                .coerceIn(((randomMinSeconds + 30) / 60).coerceIn(1, 119) + 1, 120),
+            voronoiAccessedFillOpacityPercent =
+                voronoiAccessedFillOpacityPercent.coerceIn(0, 100),
+            // Mirror percent into the legacy float for downgrade readers.
+            voronoiAccessedFillOpacity = voronoiAccessedFillOpacityPercent
+                .coerceIn(0, 100) / 100f,
+            topBarOpacityPercent = topBarOpacityPercent.coerceIn(0, 100),
+            navigationBarHeightDp = navigationBarHeightDp.coerceIn(36, 80),
+            pauseMovementCheckIntervalSeconds =
+                pauseMovementCheckIntervalSeconds.coerceIn(1, 120 * 60),
+            pauseMovementThresholdMeters = pauseMovementThresholdMeters.coerceIn(10, 5_000),
             vibrationCommon = common,
             vibrationTargetApproach = vibrationTargetApproach?.sanitized()
-                ?: if (legacyDerived) VibrationSpec.TARGET_APPROACH_DEFAULT else null,
+                ?: if (legacyDerived) VibrationSpec.TARGET_APPROACH_DEFAULT.sanitized() else null,
             vibrationRedNew = vibrationRedNew?.sanitized()
-                ?: if (legacyDerived) VibrationSpec.RED_NEW_DEFAULT else null,
+                ?: if (legacyDerived) VibrationSpec.RED_NEW_DEFAULT.sanitized() else null,
             vibrationYellowNew = vibrationYellowNew?.sanitized()
-                ?: if (legacyDerived) VibrationSpec.YELLOW_NEW_DEFAULT else null,
+                ?: if (legacyDerived) VibrationSpec.YELLOW_NEW_DEFAULT.sanitized() else null,
             vibrationTodayNew = vibrationTodayNew?.sanitized(),
             vibrationNearestChange = vibrationNearestChange?.sanitized(),
             vibrationReNotify = vibrationReNotify?.sanitized()
-                ?: if (legacyDerived) VibrationSpec.RE_NOTIFY_DEFAULT else null,
+                ?: if (legacyDerived) VibrationSpec.RE_NOTIFY_DEFAULT.sanitized() else null,
             // Mirror for downgrade: REPEAT is never written back.
             vibrationPattern = common.pattern,
             vibrationRepeatCount = common.repeatCount,
@@ -269,6 +348,15 @@ data class AppSettings(
     /** Common spec, deriving from legacy fields if not yet normalized. */
     fun resolvedVibrationCommon(): VibrationSpec =
         normalized().vibrationCommon ?: VibrationSpec.COMMON_DEFAULT
+
+    /** Reminder fixed interval in seconds (migrated/clamped). */
+    fun reNotifyFixedSecondsResolved(): Int = normalized().reNotifyFixedSeconds ?: 300
+
+    /** Reminder random range in seconds (migrated/clamped, min < max). */
+    fun reNotifyRandomSecondsResolved(): IntRange {
+        val n = normalized()
+        return (n.reNotifyRandomMinSeconds ?: 180)..(n.reNotifyRandomMaxSeconds ?: 480)
+    }
 
     /** Effective spec for [event] (event override or inherited common). */
     fun vibrationSpecFor(event: VibrationEvent): VibrationSpec {

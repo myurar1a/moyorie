@@ -55,6 +55,7 @@ import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.DbMetadata
 import io.github.myurar1a.moyorie.core.model.DistanceMode
 import io.github.myurar1a.moyorie.core.model.MapEngine
+import io.github.myurar1a.moyorie.core.model.MapThemeMode
 import io.github.myurar1a.moyorie.core.model.MiniHudTapAction
 import io.github.myurar1a.moyorie.core.model.NearbyLimitType
 import io.github.myurar1a.moyorie.core.model.ReNotifyMode
@@ -86,8 +87,8 @@ private enum class SettingsDetail {
 }
 
 /**
- * Settings tab: 11 accordion categories (large rounded cards with icon
- * chips; only the first starts expanded), grouped detail screens for
+ * Settings tab: 12 accordion categories (large rounded cards with icon
+ * chips; none starts expanded), grouped detail screens for
  * dense sub-settings, and stepped-slider + custom fields for every
  * numeric value. List scroll and expansion state are hoisted above the
  * detail switch so returning from a detail screen restores them.
@@ -225,7 +226,7 @@ fun SettingsScreen(
             }
 
             SettingsDetail.RENOTIFY -> DetailScaffold(
-                title = "最寄駅の再通知",
+                title = "最寄駅のリマインダ通知",
                 onBack = { detailName = SettingsDetail.NONE.name },
             ) {
                 Text(
@@ -234,7 +235,7 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 SettingEnumChipRow(
-                    title = "再通知モード",
+                    title = "リマインダ通知モード",
                     options = listOf(
                         ReNotifyMode.OFF to "OFF",
                         ReNotifyMode.FIXED to "固定間隔",
@@ -245,26 +246,30 @@ fun SettingsScreen(
                 IntField(
                     title = "固定間隔",
                     description = SettingsDescriptions.RENOTIFY_FIXED,
-                    value = s.reNotifyFixedMinutes,
-                    presets = PresetCatalog.reNotifyFixedMinutes,
-                    format = { "${it}分" },
-                    range = 1..120,
+                    value = s.reNotifyFixedSecondsResolved(),
+                    presets = PresetCatalog.reNotifyFixedSeconds,
+                    format = { SettingsDescriptions.formatSeconds(it) },
+                    range = 1..7200,
                     enabled = s.reNotifyMode == ReNotifyMode.FIXED,
-                ) { v -> onUpdateSettings { it.copy(reNotifyFixedMinutes = v) } }
+                ) { v ->
+                    onUpdateSettings {
+                        it.copy(reNotifyFixedSeconds = v.coerceIn(1, 7200))
+                    }
+                }
                 PresetRangeField(
                     title = "ランダム間隔",
                     description = SettingsDescriptions.RENOTIFY_RANDOM,
-                    minValue = s.reNotifyRandomMinMinutes,
-                    maxValue = s.reNotifyRandomMaxMinutes,
-                    presets = PresetCatalog.reNotifyRandomMinutes,
-                    format = { "${it}分" },
-                    customRange = 1..120,
+                    minValue = s.reNotifyRandomSecondsResolved().first,
+                    maxValue = s.reNotifyRandomSecondsResolved().last,
+                    presets = PresetCatalog.reNotifyRandomSeconds,
+                    format = { SettingsDescriptions.formatSeconds(it) },
+                    customRange = 1..7200,
                     enabled = s.reNotifyMode == ReNotifyMode.RANDOM,
                 ) { min, max ->
                     onUpdateSettings {
                         it.copy(
-                            reNotifyRandomMinMinutes = min,
-                            reNotifyRandomMaxMinutes = max,
+                            reNotifyRandomMinSeconds = min,
+                            reNotifyRandomMaxSeconds = max,
                         )
                     }
                 }
@@ -274,9 +279,75 @@ fun SettingsScreen(
                     checked = s.reNotifyWithBannerAndTts,
                     enabled = s.reNotifyMode != ReNotifyMode.OFF,
                 ) { on -> onUpdateSettings { it.copy(reNotifyWithBannerAndTts = on) } }
+                SettingSwitchRow(
+                    title = "一時停止中もリマインダ通知を続ける",
+                    description = SettingsDescriptions.RENOTIFY_DURING_PAUSE,
+                    checked = s.reNotifyDuringPause,
+                    enabled = s.reNotifyMode != ReNotifyMode.OFF,
+                ) { on -> onUpdateSettings { it.copy(reNotifyDuringPause = on) } }
                 HorizontalDivider()
-                // Cooldown lives here now, but stays independent of the
-                // re-notification interval above (no linkage).
+                Text(
+                    "一時停止中の移動確認",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                SettingSwitchRow(
+                    title = "一時停止中の移動を確認する",
+                    description = SettingsDescriptions.PAUSE_MOVEMENT_CHECK,
+                    checked = s.pauseMovementCheckEnabled,
+                ) { on -> onUpdateSettings { it.copy(pauseMovementCheckEnabled = on) } }
+                SettingSwitchRow(
+                    title = "確認間隔をリマインダ通知と同期する",
+                    description = SettingsDescriptions.PAUSE_MOVEMENT_SYNC,
+                    checked = s.pauseMovementCheckSyncWithReminder,
+                    enabled = s.pauseMovementCheckEnabled,
+                ) { on ->
+                    onUpdateSettings { it.copy(pauseMovementCheckSyncWithReminder = on) }
+                }
+                if (s.pauseMovementCheckSyncWithReminder) {
+                    Text(
+                        "現在の確認間隔: リマインダ通知と同期" +
+                            "（${SettingsDescriptions.formatSeconds(s.reNotifyFixedSecondsResolved())}）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IntField(
+                    title = "移動確認の間隔",
+                    description = SettingsDescriptions.PAUSE_MOVEMENT_INTERVAL,
+                    value = s.pauseMovementCheckIntervalSeconds,
+                    presets = PresetCatalog.pauseMovementCheckIntervalSeconds,
+                    format = { SettingsDescriptions.formatSeconds(it) },
+                    range = 1..7200,
+                    enabled = s.pauseMovementCheckEnabled &&
+                        !s.pauseMovementCheckSyncWithReminder,
+                ) { v ->
+                    onUpdateSettings {
+                        it.copy(pauseMovementCheckIntervalSeconds = v.coerceIn(1, 7200))
+                    }
+                }
+                IntField(
+                    title = "移動とみなす距離",
+                    description = SettingsDescriptions.PAUSE_MOVEMENT_THRESHOLD,
+                    value = s.pauseMovementThresholdMeters,
+                    presets = PresetCatalog.pauseMovementThresholdMeters,
+                    format = { "${it}m" },
+                    range = 10..5000,
+                    enabled = s.pauseMovementCheckEnabled,
+                ) { v ->
+                    onUpdateSettings {
+                        it.copy(pauseMovementThresholdMeters = v.coerceIn(10, 5000))
+                    }
+                }
+                SettingSwitchRow(
+                    title = "移動を検知したら自動で再開する",
+                    description = SettingsDescriptions.PAUSE_MOVEMENT_AUTO_RESUME,
+                    checked = s.pauseMovementAutoResume,
+                    enabled = s.pauseMovementCheckEnabled,
+                ) { on -> onUpdateSettings { it.copy(pauseMovementAutoResume = on) } }
+                HorizontalDivider()
+                // Cooldown lives here, but stays independent of the
+                // reminder interval above (no linkage).
                 IntField(
                     title = "同一駅通知クールダウン",
                     description = SettingsDescriptions.RENOTIFY_COOLDOWN,
@@ -313,12 +384,14 @@ fun SettingsScreen(
                 ) { on -> onUpdateSettings { it.copy(voronoiAccessedFillEnabled = on) } }
                 AccessedFillColorSelector(
                     colorHex = s.voronoiAccessedFillColorHex,
-                    opacity = s.voronoiAccessedFillOpacity,
+                    opacityPercent = s.voronoiAccessedFillOpacityPercent,
                     onColorChange = { hex ->
                         onUpdateSettings { it.copy(voronoiAccessedFillColorHex = hex) }
                     },
-                    onOpacityChange = { opacity ->
-                        onUpdateSettings { it.copy(voronoiAccessedFillOpacity = opacity) }
+                    onOpacityChange = { opacityPercent ->
+                        onUpdateSettings {
+                            it.copy(voronoiAccessedFillOpacityPercent = opacityPercent)
+                        }
                     },
                     enabled = s.voronoiAccessedFillEnabled,
                 )
@@ -596,14 +669,14 @@ private fun SettingsCategoryList(
             }
         }
 
-        // 1. Location & auto-record (only category expanded initially)
+        // 1. Location & auto-record (nothing expanded initially)
         item {
             AccordionSectionCard(
                 title = "測位・自動記録",
                 iconRes = R.drawable.ic_settings_location,
                 expandedStates = expandedStates,
                 summary = SettingsDescriptions.summaryLocation(s),
-                initiallyExpanded = true,
+                initiallyExpanded = false,
             ) {
                 IntervalField(
                     title = "測位間隔",
@@ -788,15 +861,15 @@ private fun SettingsCategoryList(
                     selected = s.mapEngine,
                 ) { engine -> onUpdateSettings { it.copy(mapEngine = engine) } }
                 SettingEnumChipRow(
-                    title = "テーマ",
-                    description = SettingsDescriptions.THEME_MODE,
+                    title = "地図テーマ",
+                    description = SettingsDescriptions.MAP_THEME_MODE,
                     options = listOf(
-                        ThemeMode.SYSTEM to "システム",
-                        ThemeMode.LIGHT to "ライト",
-                        ThemeMode.DARK to "ダーク",
+                        MapThemeMode.FOLLOW_APP to "アプリテーマに合わせる",
+                        MapThemeMode.LIGHT to "ライト",
+                        MapThemeMode.DARK to "ダーク",
                     ),
-                    selected = s.themeMode,
-                ) { mode -> onUpdateSettings { it.copy(themeMode = mode) } }
+                    selected = s.mapThemeMode,
+                ) { mode -> onUpdateSettings { it.copy(mapThemeMode = mode) } }
                 DetailLinkRow(
                     title = "地図スタイルURL",
                     description = if (s.mapEngine == MapEngine.MAPLIBRE) {
@@ -868,19 +941,91 @@ private fun SettingsCategoryList(
                     enabled = s.showRadarCircles,
                 ) { v -> onUpdateSettings { it.copy(distanceCircleCount = v) } }
                 SettingSwitchRow(
-                    title = "マルチウィンドウ時に自動でフルスクリーン",
-                    description = SettingsDescriptions.FULLSCREEN_AUTO,
-                    checked = s.fullscreenAutoInMultiWindow,
-                ) { on -> onUpdateSettings { it.copy(fullscreenAutoInMultiWindow = on) } }
+                    title = "測位中は画面を常時ONにする",
+                    description = SettingsDescriptions.KEEP_SCREEN_ON,
+                    checked = s.keepScreenOnWhileTracking,
+                ) { on -> onUpdateSettings { it.copy(keepScreenOnWhileTracking = on) } }
+            }
+        }
+
+        // 5. Layout & appearance (UX round 4; theme/zoom/fullscreen-auto
+        // moved here from map & display, top-bar settings consolidated)
+        item {
+            AccordionSectionCard(
+                title = "レイアウト・外観",
+                iconRes = R.drawable.ic_settings_map,
+                expandedStates = expandedStates,
+                summary = SettingsDescriptions.summaryLayout(s),
+                initiallyExpanded = false,
+            ) {
+                SettingEnumChipRow(
+                    title = "アプリテーマ",
+                    description = SettingsDescriptions.THEME_MODE,
+                    options = listOf(
+                        ThemeMode.SYSTEM to "システム",
+                        ThemeMode.LIGHT to "ライト",
+                        ThemeMode.DARK to "ダーク",
+                    ),
+                    selected = s.themeMode,
+                ) { mode -> onUpdateSettings { it.copy(themeMode = mode) } }
                 SettingSwitchRow(
                     title = "ズームボタンを表示",
                     description = SettingsDescriptions.ZOOM_BUTTONS,
                     checked = s.zoomButtonsVisible,
                 ) { on -> onUpdateSettings { it.copy(zoomButtonsVisible = on) } }
+                SettingSwitchRow(
+                    title = "マルチウィンドウ時に自動でフルスクリーン",
+                    description = SettingsDescriptions.FULLSCREEN_AUTO,
+                    checked = s.fullscreenAutoInMultiWindow,
+                ) { on -> onUpdateSettings { it.copy(fullscreenAutoInMultiWindow = on) } }
+                HorizontalDivider()
+                Text(
+                    "ナビゲーションバー",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                IntField(
+                    title = "ナビバーの高さ",
+                    description = SettingsDescriptions.NAV_BAR_HEIGHT,
+                    value = s.navigationBarHeightDp,
+                    presets = PresetCatalog.navigationBarHeightDp,
+                    format = { "${it}dp" },
+                    range = 36..80,
+                ) { v ->
+                    onUpdateSettings { it.copy(navigationBarHeightDp = v.coerceIn(36, 80)) }
+                }
+                SettingSwitchRow(
+                    title = "ナビバーのラベルを表示",
+                    description = SettingsDescriptions.NAV_BAR_LABELS,
+                    checked = s.navigationBarShowLabels,
+                ) { on -> onUpdateSettings { it.copy(navigationBarShowLabels = on) } }
+                HorizontalDivider()
+                Text(
+                    "上部バー",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                TopBarBackgroundField(
+                    colorHex = s.topBarBackgroundColorHex,
+                    opacityPercent = s.topBarOpacityPercent,
+                    onColorChange = { hex ->
+                        onUpdateSettings { it.copy(topBarBackgroundColorHex = hex) }
+                    },
+                )
+                IntField(
+                    title = "上部バーの不透明度",
+                    description = SettingsDescriptions.TOP_BAR,
+                    value = s.topBarOpacityPercent,
+                    presets = PresetCatalog.topBarOpacityPercent,
+                    format = { "${it}%" },
+                    range = 0..100,
+                ) { v ->
+                    onUpdateSettings { it.copy(topBarOpacityPercent = v.coerceIn(0, 100)) }
+                }
             }
         }
 
-        // 5. Notifications & suppression
+        // 6. Notifications & suppression
         item {
             AccordionSectionCard(
                 title = "通知・抑止",
@@ -890,7 +1035,7 @@ private fun SettingsCategoryList(
                 initiallyExpanded = false,
             ) {
                 DetailLinkRow(
-                    title = "最寄駅の再通知",
+                    title = "最寄駅のリマインダ通知",
                     description = SettingsDescriptions.RENOTIFY,
                 ) { onOpenDetail(SettingsDetail.RENOTIFY) }
                 SettingSwitchRow(
@@ -1428,6 +1573,81 @@ private fun IntervalField(
         snapStep = 50f,
         onValueChange = onValueChange,
     )
+}
+
+/**
+ * Top bar background colour with a mock-bar preview (UX round 4).
+ * Unset (null) = theme default; custom colour auto-picks black/white
+ * text, matching the bar rendering. Opacity is edited separately and
+ * reflected in the preview.
+ */
+@Composable
+private fun TopBarBackgroundField(
+    colorHex: String?,
+    opacityPercent: Int,
+    onColorChange: (String?) -> Unit,
+) {
+    val customArgb = colorHex?.let { ColorMath.parseHexColor(it) }
+    var localArgb by remember(colorHex) {
+        mutableStateOf(customArgb ?: 0xFF455A64L)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "上部バーの背景色",
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val backgroundColor = customArgb?.let { argbLongToColor(it) }
+            ?: MaterialTheme.colorScheme.surface
+        val textColor = customArgb?.let {
+            argbLongToColor(ColorMath.readableTextColorArgb(it))
+        } ?: MaterialTheme.colorScheme.onSurface
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = backgroundColor.copy(
+                alpha = opacityPercent.coerceIn(0, 100) / 100f,
+            ),
+            contentColor = textColor,
+            shadowElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        "サンプル駅 / 120m",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text("測位中 ・ ○○線", style = MaterialTheme.typography.labelSmall)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("12:34:56", style = MaterialTheme.typography.labelMedium)
+                    Text("測位 12:34:53 (+3秒)", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+        SettingEnumChipRow(
+            title = "背景色の指定",
+            options = listOf(false to "テーマ既定", true to "色を指定"),
+            selected = colorHex != null,
+        ) { useCustom ->
+            onColorChange(if (useCustom) ColorMath.formatHexColor(localArgb) else null)
+        }
+        if (colorHex != null) {
+            HsvColorPicker(
+                colorArgb = localArgb,
+                onColorChange = { localArgb = it },
+                onColorChangeFinished = {
+                    onColorChange(ColorMath.formatHexColor(localArgb))
+                },
+            )
+            TextButton(onClick = { onColorChange(null) }) { Text("既定に戻す") }
+        }
+    }
 }
 
 /**

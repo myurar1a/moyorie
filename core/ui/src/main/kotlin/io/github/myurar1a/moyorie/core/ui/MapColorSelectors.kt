@@ -409,9 +409,9 @@ fun StationPinColorModeSheet(
 @Composable
 fun AccessedFillColorSelector(
     colorHex: String,
-    opacity: Float,
+    opacityPercent: Int,
     onColorChange: (String) -> Unit,
-    onOpacityChange: (Float) -> Unit,
+    onOpacityChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
@@ -433,7 +433,7 @@ fun AccessedFillColorSelector(
                 .clip(RoundedCornerShape(8.dp)),
         ) {
             drawRect(color = Color(0xFFE8F0E4))
-            val fill = argbLongToColor(colorArgb).copy(alpha = opacity)
+            val fill = argbLongToColor(colorArgb).copy(alpha = opacityPercent.coerceIn(0, 100) / 100f)
             val boundary = Color(0xFF90A4AE)
             val cells = listOf(
                 listOf(0f to 0f, 0.38f to 0f, 0.30f to 0.55f, 0f to 0.62f),
@@ -510,17 +510,17 @@ fun AccessedFillColorSelector(
         PresetNumericField(
             title = "不透明度",
             description = "アクセス済みエリアの塗りの濃さです。",
-            value = opacity,
-            presets = PresetCatalog.voronoiAccessedFillOpacity,
-            format = { SettingsValueFormat.formatPercent(it) },
-            customRange = 0.05f..0.5f,
-            toFloat = { it },
-            fromFloat = { it },
-            parseInput = { it.trim().toFloatOrNull() },
-            inputText = { "%.2f".format(it).trimEnd('0').trimEnd('.') },
-            inputLabel = "カスタム値（0.05〜0.5）",
+            value = opacityPercent,
+            presets = PresetCatalog.voronoiAccessedFillOpacityPercent,
+            format = { "${it}%" },
+            customRange = 0f..100f,
+            toFloat = { it.toFloat() },
+            fromFloat = { kotlin.math.round(it).toInt() },
+            parseInput = { it.trim().toIntOrNull() },
+            inputText = { it.toString() },
+            inputLabel = "カスタム値（%）",
             enabled = enabled,
-            snapStep = 0.01f,
+            snapStep = 1f,
             onValueChange = onOpacityChange,
         )
 
@@ -528,8 +528,8 @@ fun AccessedFillColorSelector(
             colorArgb = colorArgb,
             onColorChange = { localHex = ColorMath.formatHexColor(it) },
             enabled = enabled,
-            opacity = opacity,
-            onOpacityChange = onOpacityChange,
+            opacity = opacityPercent.coerceIn(0, 100) / 100f,
+            onOpacityChange = { onOpacityChange(kotlin.math.round(it * 100).toInt()) },
             onColorChangeFinished = { onColorChange(localHex) },
             // Opacity is edited by the stepped slider above.
             showOpacitySlider = false,
@@ -548,9 +548,9 @@ fun AccessedFillColorSelector(
 @Composable
 fun AccessedFillColorSheet(
     colorHex: String,
-    opacity: Float,
+    opacityPercent: Int,
     onColorChange: (String) -> Unit,
-    onOpacityChange: (Float) -> Unit,
+    onOpacityChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -566,7 +566,7 @@ fun AccessedFillColorSheet(
             Text("アクセス済みエリアの塗り色", style = MaterialTheme.typography.titleMedium)
             AccessedFillColorSelector(
                 colorHex = colorHex,
-                opacity = opacity,
+                opacityPercent = opacityPercent,
                 onColorChange = onColorChange,
                 onOpacityChange = onOpacityChange,
             )

@@ -253,12 +253,13 @@ class VibrationController @Inject constructor(
         if (!VibrationPlaybackPolicy.shouldVibrate(settings, event, isSuppressedByForegroundApp)) {
             return false
         }
-        val timings = VibrationWaveform.timings(settings.vibrationSpecFor(event)) ?: return false
+        val spec = settings.vibrationSpecFor(event)
+        val timings = VibrationWaveform.timings(spec) ?: return false
         val nowMs = SystemClock.elapsedRealtime()
         if (!arbiter.tryAcquire(event, nowMs, VibrationWaveform.totalDurationMs(timings))) {
             return false
         }
-        return play(timings)
+        return play(spec)
     }
 
     /**
@@ -286,7 +287,7 @@ class VibrationController @Inject constructor(
             SystemClock.elapsedRealtime(),
             VibrationWaveform.totalDurationMs(timings),
         )
-        return play(timings)
+        return play(spec)
     }
 
     /** Stops any playing waveform and clears arbitration (pause/stop). */
@@ -298,18 +299,21 @@ class VibrationController @Inject constructor(
         }
     }
 
-    private fun play(timings: LongArray): Boolean = runCatching {
+    private fun play(spec: VibrationSpec): Boolean = runCatching {
         val vibratorManager =
             ContextCompat.getSystemService(context, VibratorManager::class.java)
                 ?: return@runCatching false
         val vibrator = vibratorManager.defaultVibrator
         if (!vibrator.hasVibrator()) return@runCatching false
+        // Presets need amplitude control for their curve; without it the
+        // fallback pattern shape plays instead.
+        val effective = VibrationWaveform.effectiveSpec(spec, vibrator.hasAmplitudeControl())
+        val timings = VibrationWaveform.timings(effective) ?: return@runCatching false
         val effect = if (vibrator.hasAmplitudeControl()) {
-            val amplitudes = IntArray(timings.size) { index ->
-                // Timings alternate off/on starting with off; the repeat
-                // gap inserted by VibrationWaveform lands on an off slot.
-                if (index % 2 == 0) 0 else VibrationEffect.DEFAULT_AMPLITUDE
-            }
+            val amplitudes = VibrationWaveform.amplitudes(
+                effective,
+                VibrationEffect.DEFAULT_AMPLITUDE,
+            ) ?: return@runCatching false
             VibrationEffect.createWaveform(timings, amplitudes, -1)
         } else {
             VibrationEffect.createWaveform(timings, -1)

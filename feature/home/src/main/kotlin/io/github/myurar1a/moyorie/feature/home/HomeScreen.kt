@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -75,6 +78,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -83,6 +87,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -105,6 +112,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -151,7 +159,7 @@ fun HomeScreen(
     onSetPinColorMode: (StationPinColorMode) -> Unit = {},
     onSetPinAttrOutlineEnabled: (Boolean) -> Unit = {},
     onSetAccessedFillEnabled: (Boolean) -> Unit = {},
-    onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
+    onSetAccessedFillColor: (String, Int) -> Unit = { _, _ -> },
     onSetZoomButtonsVisible: (Boolean) -> Unit = {},
     onDismissOneShot: () -> Unit = {},
     onRecordManualAccess: (Station) -> Unit = {},
@@ -164,7 +172,7 @@ fun HomeScreen(
 ) {
     HomeScreenContent(
         uiState = uiState,
-        mapContent = { mapMod ->
+        mapContent = { mapMod, viewportTopPaddingPx ->
             renderer.Render(
                 // Camera/command/retry are merged from the latest UI state so
                 // a programmatic move or follow update is not delayed until
@@ -173,6 +181,7 @@ fun HomeScreen(
                     camera = uiState.camera,
                     cameraCommand = uiState.cameraCommand,
                     styleRetrySequence = uiState.styleRetrySequence,
+                    viewportTopPaddingPx = viewportTopPaddingPx,
                 ),
                 callbacks = MapCallbacks(
                     onCameraMoved = onCameraMoved,
@@ -232,7 +241,7 @@ fun HomeScreen(
 @Composable
 fun HomeScreenContent(
     uiState: HomeUiState,
-    mapContent: @Composable (Modifier) -> Unit,
+    mapContent: @Composable (Modifier, Int) -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -264,7 +273,7 @@ fun HomeScreenContent(
     onSetPinColorMode: (StationPinColorMode) -> Unit = {},
     onSetPinAttrOutlineEnabled: (Boolean) -> Unit = {},
     onSetAccessedFillEnabled: (Boolean) -> Unit = {},
-    onSetAccessedFillColor: (String, Float) -> Unit = { _, _ -> },
+    onSetAccessedFillColor: (String, Int) -> Unit = { _, _ -> },
     onSetZoomButtonsVisible: (Boolean) -> Unit = {},
     onDismissOneShot: () -> Unit = {},
     onRecordManualAccess: (Station) -> Unit = {},
@@ -300,10 +309,6 @@ fun HomeScreenContent(
     }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    // Computed inside BoxWithConstraints (needs the container height);
-    // hoisted here because the menu sheet is composed outside it.
-    var exitPromotedToMenuTop by remember { mutableStateOf(false) }
-
     // Back priority (UX round 3): sheet/dialog > settings detail >
     // fullscreen exit > tab history. This handler is composed inside
     // the NavHost, after the app-level fullscreen handler, so it wins
@@ -395,12 +400,14 @@ fun HomeScreenContent(
                 isWideLandscape -> 12
                 else -> 84
             }
-            val topClusterButtonCount = (if (isFullscreen) 1 else 0) + 1 +
+            // End-side top cluster only (layers/compass/clear-track):
+            // the menu button is fixed top-start and never collides
+            // with the bottom-end cluster, so it is not subtracted.
+            val topClusterButtonCount = 1 +
                 (if (MapCameraLogic.bearingDifference(uiState.camera.bearing, 0.0) > 1.0) 1 else 0) +
                 (if (uiState.showingTrackPoints) 1 else 0)
             val bottomClusterButtonCount =
-                (if (uiState.settings.zoomButtonsVisible) 2 else 0) + 1 +
-                    (if (!isFullscreen || isManualFullscreen) 1 else 0)
+                (if (uiState.settings.zoomButtonsVisible) 2 else 0) + 1 + 1
             val mapAreaWidthDp = if (isWideLandscape && !isFullscreen) {
                 (maxWidth - 340.dp).value
             } else {
@@ -440,6 +447,10 @@ fun HomeScreenContent(
                         // cluster top padding already clears it by ~8dp.
                         topObstructionBottomDp =
                             (controlsTopPaddingDp - 8).coerceAtLeast(0).toFloat(),
+                        bottomClusterHeightWithoutFullscreenDp =
+                            MapControlLayoutLogic.clusterHeightDp(
+                                bottomClusterButtonCount - 1,
+                            ),
                     )
                 }
             }
@@ -449,6 +460,10 @@ fun HomeScreenContent(
             // hidden; a hidden exit button promotes the exit action to
             // the top of the menu sheet.
             val fullscreenButtonDecision = if (isFullscreen) {
+                // Actual-size judgement: only the top bar, the real
+                // end-side cluster at this button size, one gap and the
+                // bottom margin are subtracted. Buttons stay visible
+                // until they would really overlap.
                 fun availableAt(sizeDp: Float): Float = outerMaxHeight.value -
                     controlsTopPaddingDp -
                     FullscreenButtonLayoutLogic.clusterHeightDp(topClusterButtonCount, sizeDp) -
@@ -461,22 +476,36 @@ fun HomeScreenContent(
                         FullscreenButtonLayoutLogic.FULLSCREEN_BUTTON_SIZE_SMALL_DP,
                     ),
                     zoomButtonsVisible = uiState.settings.zoomButtonsVisible,
-                    hasFullscreenButton = isManualFullscreen,
-                    fullscreenButtonIsExit = isManualFullscreen,
+                    // The bottom exit is a shortcut shown when it fits,
+                    // for manual and auto fullscreen alike; the menu
+                    // tile is the always-available route.
+                    hasFullscreenButton = true,
+                    fullscreenButtonIsExit = true,
                 )
             } else {
                 null
             }
-            val exitPromoted = isAutoOnlyFullscreen ||
-                fullscreenButtonDecision?.exitPromotedToMenuTop == true ||
-                (isManualFullscreen && !controlLayout.showBottomCluster)
-            SideEffect { exitPromotedToMenuTop = exitPromoted }
             // In fullscreen the staged decision (not the drawer-collision
             // logic) decides bottom-cluster visibility.
             val effectiveControlLayout = if (isFullscreen) {
                 controlLayout.copy(showBottomCluster = true)
             } else {
                 controlLayout
+            }
+
+            // SDK viewport top padding: bottom edge of the top bar, so
+            // the camera centre sits between it and the screen bottom.
+            // Wide landscape keeps the bar in the side panel (no map
+            // obstruction) unless fullscreen overlays it on the map.
+            val statusBarTopInsetPx = with(density) {
+                WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
+            }
+            val viewportTopPaddingPx = when {
+                isWideLandscape && !isFullscreen -> 0
+                isFullscreen -> (statusBarTopInsetPx +
+                    with(density) { (FULLSCREEN_BAR_HEIGHT_DP + 8).dp.toPx() }).roundToInt()
+                else -> (statusBarTopInsetPx +
+                    with(density) { 64.dp.toPx() }).roundToInt()
             }
 
             if (isWideLandscape) {
@@ -538,7 +567,7 @@ fun HomeScreenContent(
                         }
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        mapContent(Modifier.fillMaxSize())
+                        mapContent(Modifier.fillMaxSize(), viewportTopPaddingPx)
                         if (isFullscreen) {
                             FullscreenStatusBar(
                                 uiState = uiState,
@@ -574,7 +603,7 @@ fun HomeScreenContent(
                 }
             } else {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    mapContent(Modifier.fillMaxSize())
+                    mapContent(Modifier.fillMaxSize(), viewportTopPaddingPx)
 
                     // Top status card (hidden in fullscreen) + small chips.
                     Column(
@@ -606,7 +635,12 @@ fun HomeScreenContent(
                                 onOpenSearch = { showSearchSheet = true },
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Start padding clears the always-top-start menu
+                        // button below the bar (accuracy chip overlap fix).
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(start = 56.dp),
+                        ) {
                             if (uiState.voronoiSuppressedReason != null) {
                                 SmallPill(text = "※広域表示のためボロノイ図を一時抑止中")
                             }
@@ -614,7 +648,9 @@ fun HomeScreenContent(
                                 SmallPill(text = "駅メモ属性未取得のためアクセス状態の色で表示中")
                             }
                         }
-                        OneShotChip(uiState = uiState, onDismiss = onDismissOneShot)
+                        Box(modifier = Modifier.padding(start = 56.dp)) {
+                            OneShotChip(uiState = uiState, onDismiss = onDismissOneShot)
+                        }
                     }
 
                     // Google Maps-style controls: layers/compass top-right,
@@ -825,94 +861,92 @@ fun HomeScreenContent(
     }
 
     if (showFullscreenMenu) {
-        ModalBottomSheet(onDismissRequest = { showFullscreenMenu = false }) {
+        // Tiles only, no title, thin custom handle, fixed 3-column
+        // grid. The fullscreen tile keeps its position and toggles
+        // start/exit; tracking tiles likewise keep theirs. This menu
+        // is reachable in and out of fullscreen (menu button is always
+        // top-start), so fullscreen is enterable even when the bottom
+        // shortcut button does not fit.
+        ModalBottomSheet(
+            onDismissRequest = { showFullscreenMenu = false },
+            dragHandle = { MenuSheetHandle() },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("メニュー", style = MaterialTheme.typography.titleMedium)
-                // Icon + label tile grid. When the bottom exit button is
-                // hidden (auto fullscreen, or staged shrink hid it), the
-                // exit tile is promoted to the very top; otherwise it
-                // sits last, after search.
-                val exitTile = MenuTile(
-                    iconRes = R.drawable.ic_home_fullscreen_exit,
-                    label = "フルスクリーン解除",
-                ) {
-                    showFullscreenMenu = false
-                    onExitFullscreen()
-                }
-                val tiles = buildList {
-                    if (exitPromotedToMenuTop) add(exitTile)
-                    add(MenuTile(R.drawable.ic_home_tab_explore, "探索") {
+                val state = uiState.tracking.trackingState
+                val tiles = listOf(
+                    MenuTile(R.drawable.ic_home_tab_explore, "探索") {
                         showFullscreenMenu = false
                         onNavigateTab("home")
-                    })
-                    add(MenuTile(R.drawable.ic_home_tab_records, "記録") {
+                    },
+                    MenuTile(R.drawable.ic_home_tab_records, "記録") {
                         showFullscreenMenu = false
                         onNavigateTab("records")
-                    })
-                    add(MenuTile(R.drawable.ic_home_tab_settings, "設定") {
+                    },
+                    MenuTile(R.drawable.ic_home_tab_settings, "設定") {
                         showFullscreenMenu = false
                         onNavigateTab("settings")
-                    })
-                    add(MenuTile(R.drawable.ic_home_search, "駅検索") {
+                    },
+                    MenuTile(R.drawable.ic_home_search, "駅検索") {
                         showFullscreenMenu = false
                         showSearchSheet = true
-                    })
-                    if (!exitPromotedToMenuTop) add(exitTile)
-                }
-                MenuTileGrid(tiles)
-                HorizontalDivider()
-                MenuChipGroup(
-                    title = "機能",
-                    chips = listOf<Pair<String, () -> Unit>>(
-                        "地図レイヤー" to {
-                            showFullscreenMenu = false
-                            showLayersSheet = true
+                    },
+                    MenuTile(R.drawable.ic_home_layers, "地図レイヤー") {
+                        showFullscreenMenu = false
+                        showLayersSheet = true
+                    },
+                    MenuTile(
+                        if (isFullscreen) {
+                            R.drawable.ic_home_fullscreen_exit
+                        } else {
+                            R.drawable.ic_home_fullscreen
                         },
-                    ),
-                )
-                MenuChipGroup(
-                    title = "測位",
-                    chips = when (uiState.tracking.trackingState) {
-                        TrackingState.Stopped -> listOf<Pair<String, () -> Unit>>(
-                            "測位を開始" to {
-                                showFullscreenMenu = false
-                                onStart()
-                            },
-                        )
-                        TrackingState.Running -> listOf<Pair<String, () -> Unit>>(
-                            "一時停止" to {
-                                showFullscreenMenu = false
-                                onPause()
-                            },
-                            "測位を終了" to {
-                                showFullscreenMenu = false
-                                onStop()
-                            },
-                        )
-                        TrackingState.Paused -> listOf<Pair<String, () -> Unit>>(
-                            "測位を再開" to {
-                                showFullscreenMenu = false
-                                onResume()
-                            },
-                            "測位を終了" to {
-                                showFullscreenMenu = false
-                                onStop()
-                            },
-                        )
+                        if (isFullscreen) "フルスクリーン解除" else "フルスクリーン開始",
+                    ) {
+                        showFullscreenMenu = false
+                        if (isFullscreen) onExitFullscreen() else onEnterFullscreen()
+                    },
+                    MenuTile(
+                        if (state == TrackingState.Running) {
+                            R.drawable.ic_home_pause
+                        } else {
+                            R.drawable.ic_home_play
+                        },
+                        when (state) {
+                            TrackingState.Stopped -> "測位を開始"
+                            TrackingState.Running -> "一時停止"
+                            TrackingState.Paused -> "測位を再開"
+                        },
+                    ) {
+                        showFullscreenMenu = false
+                        when (state) {
+                            TrackingState.Stopped -> onStart()
+                            TrackingState.Running -> onPause()
+                            TrackingState.Paused -> onResume()
+                        }
+                    },
+                    MenuTile(
+                        R.drawable.ic_home_stop,
+                        "測位を終了",
+                        enabled = state != TrackingState.Stopped,
+                    ) {
+                        showFullscreenMenu = false
+                        onStop()
                     },
                 )
+                MenuTileGrid(tiles)
                 Box(modifier = Modifier.height(16.dp))
             }
         }
     }
 
     if (showLayersSheet) {
+        // Four groups (UX round 4): 地図表示 / ボロノイ / 駅アイコン /
+        // 操作・その他. Archived-station and fullscreen rows were
+        // removed from here (fullscreen lives in the menu tile).
         ModalBottomSheet(onDismissRequest = { showLayersSheet = false }) {
             Column(
                 modifier = Modifier
@@ -922,9 +956,30 @@ fun HomeScreenContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("地図レイヤー・表示設定", style = MaterialTheme.typography.titleMedium)
+
+                LayerGroupTitle("地図表示")
                 LayerToggleRow("鉄道路線", uiState.settings.showLinePolylines) { onToggleLines() }
-                // Dual Voronoi boundaries: game-spec judgment areas and
-                // real-distance areas, each toggleable with its own colour.
+                LayerToggleRow("距離サークル（同心円）", uiState.settings.showRadarCircles) { onToggleDistanceCircles() }
+                if (uiState.availableEngines.size > 1) {
+                    Text("地図エンジン", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        uiState.availableEngines.forEach { engine ->
+                            FilterChip(
+                                selected = uiState.settings.mapEngine == engine,
+                                onClick = { onSetMapEngine(engine) },
+                                label = { Text(if (engine == MapEngine.MAPLIBRE) "MapLibre" else "Google Maps") },
+                            )
+                        }
+                    }
+                }
+                if (uiState.settings.includeExtraDataset && uiState.extraStationCount > 0) {
+                    LayerToggleRow("駅メモ未登録の廃駅・廃線", uiState.settings.showExtraClosedStations) {
+                        onToggleShowExtraClosed()
+                    }
+                }
+
+                HorizontalDivider()
+                LayerGroupTitle("ボロノイ")
                 LayerToggleRow(
                     "ボロノイ境界（駅メモ仕様）",
                     uiState.settings.voronoiShowGameSpec,
@@ -951,12 +1006,51 @@ fun HomeScreenContent(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                LayerToggleRow("距離サークル（同心円）", uiState.settings.showRadarCircles) { onToggleDistanceCircles() }
-                LayerToggleRow("ズームボタン", uiState.settings.zoomButtonsVisible) {
-                    onSetZoomButtonsVisible(!uiState.settings.zoomButtonsVisible)
+                LayerToggleRow(
+                    "アクセス済みエリア塗り",
+                    uiState.settings.voronoiAccessedFillEnabled,
+                ) {
+                    onSetAccessedFillEnabled(!uiState.settings.voronoiAccessedFillEnabled)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showFillColorSheet = true }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    runCatching {
+                                        Color(android.graphics.Color.parseColor(uiState.settings.voronoiAccessedFillColorHex))
+                                    }.getOrDefault(Color(0xFF43A047)).copy(
+                                        alpha = uiState.settings.voronoiAccessedFillOpacityPercent
+                                            .coerceIn(0, 100) / 100f,
+                                    ),
+                                ),
+                        )
+                        Column {
+                            Text("塗りの色", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${uiState.settings.voronoiAccessedFillColorHex} / " +
+                                    "不透明度 ${uiState.settings.voronoiAccessedFillOpacityPercent}%",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    Text("変更", style = MaterialTheme.typography.labelLarge)
                 }
 
                 HorizontalDivider()
+                LayerGroupTitle("駅アイコン")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -987,77 +1081,11 @@ fun HomeScreenContent(
                         "。駅ピンの中心ドットは黄新=黄、今日新=茶、今月アクセス済=白です。",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                LayerToggleRow(
-                    "アクセス済みエリア塗り",
-                    uiState.settings.voronoiAccessedFillEnabled,
-                ) {
-                    onSetAccessedFillEnabled(!uiState.settings.voronoiAccessedFillEnabled)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showFillColorSheet = true }
-                        .padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    runCatching {
-                                        Color(android.graphics.Color.parseColor(uiState.settings.voronoiAccessedFillColorHex))
-                                    }.getOrDefault(Color(0xFF43A047)).copy(
-                                        alpha = uiState.settings.voronoiAccessedFillOpacity.coerceIn(0f, 1f),
-                                    ),
-                                ),
-                        )
-                        Column {
-                            Text("塗りの色", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "${uiState.settings.voronoiAccessedFillColorHex} / " +
-                                    "不透明度 ${(uiState.settings.voronoiAccessedFillOpacity * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                    Text("変更", style = MaterialTheme.typography.labelLarge)
-                }
-
-                if (uiState.availableEngines.size > 1) {
-                    HorizontalDivider()
-                    Text("地図エンジン", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        uiState.availableEngines.forEach { engine ->
-                            FilterChip(
-                                selected = uiState.settings.mapEngine == engine,
-                                onClick = { onSetMapEngine(engine) },
-                                label = { Text(if (engine == MapEngine.MAPLIBRE) "MapLibre" else "Google Maps") },
-                            )
-                        }
-                    }
-                }
-
-                if (uiState.accessedStationIds.isNotEmpty()) {
-                    LayerToggleRow("削除済み過去アクセス駅", uiState.settings.showArchivedAccessedStations) {
-                        onToggleShowArchived()
-                    }
-                }
-                if (uiState.settings.includeExtraDataset && uiState.extraStationCount > 0) {
-                    LayerToggleRow("駅メモ未登録の廃駅・廃線", uiState.settings.showExtraClosedStations) {
-                        onToggleShowExtraClosed()
-                    }
-                }
 
                 HorizontalDivider()
-                MenuRow(if (isFullscreen) "フルスクリーンを解除" else "フルスクリーン表示") {
-                    showLayersSheet = false
-                    if (isFullscreen) onExitFullscreen() else onEnterFullscreen()
+                LayerGroupTitle("操作・その他")
+                LayerToggleRow("ズームボタン", uiState.settings.zoomButtonsVisible) {
+                    onSetZoomButtonsVisible(!uiState.settings.zoomButtonsVisible)
                 }
                 Box(modifier = Modifier.height(16.dp))
             }
@@ -1078,12 +1106,12 @@ fun HomeScreenContent(
     if (showFillColorSheet) {
         AccessedFillColorSheet(
             initialColorHex = uiState.settings.voronoiAccessedFillColorHex,
-            initialOpacity = uiState.settings.voronoiAccessedFillOpacity,
+            initialOpacityPercent = uiState.settings.voronoiAccessedFillOpacityPercent,
             onColorChange = { hex ->
-                onSetAccessedFillColor(hex, uiState.settings.voronoiAccessedFillOpacity)
+                onSetAccessedFillColor(hex, uiState.settings.voronoiAccessedFillOpacityPercent)
             },
-            onOpacityChange = { opacity ->
-                onSetAccessedFillColor(uiState.settings.voronoiAccessedFillColorHex, opacity)
+            onOpacityChange = { opacityPercent ->
+                onSetAccessedFillColor(uiState.settings.voronoiAccessedFillColorHex, opacityPercent)
             },
             onDismiss = { showFillColorSheet = false },
         )
@@ -1161,45 +1189,77 @@ fun HomeScreenContent(
 private data class MenuTile(
     val iconRes: Int,
     val label: String,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
-/** Icon + label tile grid for the fullscreen menu. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Thin handle unique to the menu sheet (slimmer than the default). */
+@Composable
+private fun MenuSheetHandle() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(28.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+    }
+}
+
+/** Fixed 3-column icon + label tile grid for the menu sheet. */
 @Composable
 private fun MenuTileGrid(tiles: List<MenuTile>) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        tiles.forEach { tile ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier
-                    .width(104.dp)
-                    .clickable(onClick = tile.onClick)
-                    .semantics { role = Role.Button },
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(tile.iconRes),
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text(
-                        tile.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        tiles.chunked(3).forEach { rowTiles ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowTiles.forEach { tile ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                            .copy(alpha = if (tile.enabled) 1f else 0.45f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = tile.enabled, onClick = tile.onClick)
+                            .semantics { role = Role.Button },
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(tile.iconRes),
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                tile.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
+                repeat(3 - rowTiles.size) { Box(modifier = Modifier.weight(1f)) }
             }
         }
     }
+}
+
+@Composable
+private fun LayerGroupTitle(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 /**
@@ -1262,35 +1322,6 @@ private fun VoronoiColorRow(
             }
         }
         Text("変更", style = MaterialTheme.typography.labelLarge)
-    }
-}
-
-@Composable
-private fun MenuRow(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
-    )
-}
-
-/** One menu group: a small heading plus its actions as wrapping chips. */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
-@Composable
-private fun MenuChipGroup(title: String, chips: List<Pair<String, () -> Unit>>) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            chips.forEach { (label, onClick) ->
-                AssistChip(onClick = onClick, label = { Text(label) })
-            }
-        }
     }
 }
 
@@ -1364,6 +1395,81 @@ private fun OneShotChip(uiState: HomeUiState, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Current time / fix time clock for the top bar (UX round 4): two
+ * lines, seconds included, with the fix age. The second tick lives in
+ * this leaf composable so the rest of the bar does not recompose every
+ * second. Fix age over 60s turns warning-coloured.
+ */
+@Composable
+private fun TopBarClock(
+    fixTimeMs: Long?,
+    contentColor: Color,
+    textShadowAlpha: Float,
+) {
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L - (nowMs % 1000L))
+        }
+    }
+    val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.JAPAN) }
+    val shadow = if (textShadowAlpha > 0f) {
+        Shadow(
+            color = Color.Black.copy(alpha = textShadowAlpha),
+            offset = Offset(0f, 1f),
+            blurRadius = 3f,
+        )
+    } else {
+        null
+    }
+    Column(horizontalAlignment = Alignment.End) {
+        Text(
+            text = formatter.format(Date(nowMs)),
+            style = TextStyle(
+                fontSize = 12.sp,
+                color = contentColor,
+                shadow = shadow,
+            ),
+            maxLines = 1,
+        )
+        if (fixTimeMs != null) {
+            val ageSec = ((nowMs - fixTimeMs) / 1000L).coerceAtLeast(0L)
+            Text(
+                text = "測位 ${formatter.format(Date(fixTimeMs))} (+${ageSec}秒)",
+                style = TextStyle(
+                    fontSize = 10.sp,
+                    color = if (ageSec > 60L) Color(0xFFEF6C00) else contentColor,
+                    shadow = shadow,
+                ),
+                maxLines = 1,
+            )
+        } else {
+            Text(
+                text = "測位 --:--:--",
+                style = TextStyle(fontSize = 10.sp, color = contentColor, shadow = shadow),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Text style with the low-opacity top-bar shadow applied. */
+private fun topBarTextStyle(base: TextStyle, appearance: TopBarAppearance): TextStyle =
+    base.copy(
+        color = appearance.content,
+        shadow = if (appearance.textShadowAlpha > 0f) {
+            Shadow(
+                color = Color.Black.copy(alpha = appearance.textShadowAlpha),
+                offset = Offset(0f, 1f),
+                blurRadius = 3f,
+            )
+        } else {
+            null
+        },
+    )
+
 /** Height of the thin fullscreen status bar; control top padding follows it. */
 private const val FULLSCREEN_BAR_HEIGHT_DP = 42
 
@@ -1382,10 +1488,18 @@ private fun FullscreenStatusBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val appearance = TopBarAppearanceLogic.resolve(
+        settings = uiState.settings,
+        themeBackground = MaterialTheme.colorScheme.surface,
+        themeContent = MaterialTheme.colorScheme.onSurface,
+    )
+    var barWidthDp by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        color = appearance.background,
+        contentColor = appearance.content,
         tonalElevation = 4.dp,
         shadowElevation = 4.dp,
     ) {
@@ -1393,6 +1507,7 @@ private fun FullscreenStatusBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(FULLSCREEN_BAR_HEIGHT_DP.dp)
+                .onSizeChanged { barWidthDp = with(density) { it.width.toDp().value } }
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -1422,16 +1537,26 @@ private fun FullscreenStatusBar(
                 text = when {
                     nearest != null ->
                         "${nearest.station.name} / " +
-                            "${TrackingNotifications.formatDistance(nearest.displayDistanceMeters)}" +
-                            " ・ ${nearest.station.primaryLineName}"
+                            TrackingNotifications.formatDistance(nearest.displayDistanceMeters) +
+                            // Narrow bar: the clock wins, line name drops.
+                            if (barWidthDp in 1f..430f) {
+                                ""
+                            } else {
+                                " ・ ${nearest.station.primaryLineName}"
+                            }
                     state == TrackingState.Stopped -> "停止中"
                     state == TrackingState.Paused -> "一時停止中"
                     else -> "測位中 ・ 最寄り駅を探索中"
                 },
-                style = MaterialTheme.typography.titleSmall,
+                style = topBarTextStyle(MaterialTheme.typography.titleSmall, appearance),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 6.dp),
+            )
+            TopBarClock(
+                fixTimeMs = uiState.tracking.lastFix?.timeMs,
+                contentColor = appearance.content,
+                textShadowAlpha = appearance.textShadowAlpha,
             )
             nearest?.let {
                 NewStationBadge(
@@ -1444,7 +1569,12 @@ private fun FullscreenStatusBar(
             when (state) {
                 TrackingState.Stopped -> IconButton(
                     onClick = onStart,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(
+                            appearance.content.copy(alpha = appearance.iconScrimAlpha),
+                            CircleShape,
+                        ),
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_home_play),
@@ -1499,9 +1629,17 @@ private fun CompactStatusBar(
     onStop: () -> Unit,
     onOpenSearch: () -> Unit,
 ) {
+    val appearance = TopBarAppearanceLogic.resolve(
+        settings = uiState.settings,
+        themeBackground = MaterialTheme.colorScheme.surface,
+        themeContent = MaterialTheme.colorScheme.onSurface,
+    )
+    var barWidthDp by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        color = appearance.background,
+        contentColor = appearance.content,
         tonalElevation = 4.dp,
         shadowElevation = 4.dp,
     ) {
@@ -1509,6 +1647,7 @@ private fun CompactStatusBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
+                .onSizeChanged { barWidthDp = with(density) { it.width.toDp().value } }
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1547,8 +1686,9 @@ private fun CompactStatusBar(
                             state == TrackingState.Paused -> "一時停止中"
                             else -> "測位中"
                         },
-                        style = MaterialTheme.typography.titleSmall,
+                        style = topBarTextStyle(MaterialTheme.typography.titleSmall, appearance),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     nearest?.let {
@@ -1564,17 +1704,36 @@ private fun CompactStatusBar(
                     text = when {
                         nearest != null -> {
                             val label = if (state == TrackingState.Paused) "一時停止" else "測位中"
-                            "$label ・ ${nearest.station.primaryLineName}"
+                            // Narrow bar: clock wins over the line name.
+                            if (barWidthDp in 1f..430f) {
+                                label
+                            } else {
+                                "$label ・ ${nearest.station.primaryLineName}"
+                            }
                         }
                         state == TrackingState.Stopped -> "開始して測位"
                         state == TrackingState.Paused -> "再開して測位"
                         else -> "最寄り駅を探索中"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = topBarTextStyle(MaterialTheme.typography.labelSmall, appearance),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onOpenSearch, modifier = Modifier.size(44.dp)) {
+            TopBarClock(
+                fixTimeMs = uiState.tracking.lastFix?.timeMs,
+                contentColor = appearance.content,
+                textShadowAlpha = appearance.textShadowAlpha,
+            )
+            IconButton(
+                onClick = onOpenSearch,
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(
+                        appearance.content.copy(alpha = appearance.iconScrimAlpha),
+                        CircleShape,
+                    ),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_home_search),
                     contentDescription = "駅検索",
@@ -1590,13 +1749,13 @@ private fun CompactStatusBar(
                     Text("開始", modifier = Modifier.padding(start = 4.dp))
                 }
                 TrackingState.Running -> {
-                    IconButton(onClick = onPause, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onPause, modifier = Modifier.size(44.dp).background(appearance.content.copy(alpha = appearance.iconScrimAlpha), CircleShape)) {
                         Icon(
                             painter = painterResource(R.drawable.ic_home_pause),
                             contentDescription = "一時停止",
                         )
                     }
-                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp).background(appearance.content.copy(alpha = appearance.iconScrimAlpha), CircleShape)) {
                         Icon(
                             painter = painterResource(R.drawable.ic_home_stop),
                             contentDescription = "測位を終了",
@@ -1604,13 +1763,13 @@ private fun CompactStatusBar(
                     }
                 }
                 TrackingState.Paused -> {
-                    IconButton(onClick = onResume, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onResume, modifier = Modifier.size(44.dp).background(appearance.content.copy(alpha = appearance.iconScrimAlpha), CircleShape)) {
                         Icon(
                             painter = painterResource(R.drawable.ic_home_play),
                             contentDescription = "測位を再開",
                         )
                     }
-                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onStop, modifier = Modifier.size(44.dp).background(appearance.content.copy(alpha = appearance.iconScrimAlpha), CircleShape)) {
                         Icon(
                             painter = painterResource(R.drawable.ic_home_stop),
                             contentDescription = "測位を終了",
@@ -1623,13 +1782,13 @@ private fun CompactStatusBar(
 }
 
 /**
- * Google Maps-style control clusters. Top cluster: (menu in fullscreen),
- * layers, compass when rotated, clear-track. Bottom-end, top to bottom:
- * zoom in, zoom out, my location, fullscreen enter (or, in manual
- * fullscreen, exit in the same spot; auto fullscreen has no exit button
- * here). [layout] decides top-start vs top-end and bottom visibility
- * from the collision prediction; [bottomOffsetPx] is read in the layout
- * phase so the cluster follows the drawer without recomposing.
+ * Map control clusters (UX round 4): menu always top-start;
+ * layers/compass/clear-track top-end. Bottom-end, top to bottom: zoom
+ * in, zoom out, my location, fullscreen shortcut (enter/exit toggle,
+ * shown only when it fits). [layout] decides bottom visibility from
+ * the actual-size collision prediction; [bottomOffsetPx] is read in
+ * the layout phase so the cluster follows the drawer without
+ * recomposing.
  */
 @Composable
 private fun MapControls(
@@ -1659,25 +1818,24 @@ private fun MapControls(
             .statusBarsPadding()
             .padding(start = 12.dp, end = 12.dp, top = topPaddingDp.dp, bottom = 12.dp),
     ) {
+        // Menu is always fixed top-start (UX round 4); the end side
+        // carries only layers / compass / clear-track.
         Column(
-            modifier = Modifier.align(
-                if (layout.topClusterAtStart) Alignment.TopStart else Alignment.TopEnd,
-            ),
+            modifier = Modifier.align(Alignment.TopStart),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = if (layout.topClusterAtStart) {
-                Alignment.Start
-            } else {
-                Alignment.End
-            },
         ) {
-            if (isFullscreen) {
-                MapControlButton(
-                    iconRes = R.drawable.ic_home_menu,
-                    contentDescription = "メニュー",
-                    onClick = onOpenMenu,
-                    sizeDp = buttonSizeDp,
-                )
-            }
+            MapControlButton(
+                iconRes = R.drawable.ic_home_menu,
+                contentDescription = "メニュー",
+                onClick = onOpenMenu,
+                sizeDp = buttonSizeDp,
+            )
+        }
+        Column(
+            modifier = Modifier.align(Alignment.TopEnd),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
             MapControlButton(
                 iconRes = R.drawable.ic_home_layers,
                 contentDescription = "地図レイヤー",
@@ -1719,7 +1877,8 @@ private fun MapControls(
             val showZoom = buttonDecision?.showZoomButtons
                 ?: uiState.settings.zoomButtonsVisible
             val showMyLocation = buttonDecision?.showMyLocationButton ?: true
-            val showFullscreenButton = buttonDecision?.showFullscreenButton ?: true
+            val showFullscreenButton = buttonDecision?.showFullscreenButton
+                ?: layout.showFullscreenButton
             if (showZoom) {
                 MapControlButton(
                     iconRes = R.drawable.ic_home_add,
@@ -1774,22 +1933,21 @@ private fun MapControls(
                     }
                 }
             }
-            if (showFullscreenButton) when {
-                !isFullscreen -> MapControlButton(
-                    iconRes = R.drawable.ic_home_fullscreen,
-                    contentDescription = "フルスクリーン表示",
-                    onClick = onEnterFullscreen,
-                    sizeDp = buttonSizeDp,
-                )
-                // Manual fullscreen exits from the usual bottom-end spot.
-                // Auto fullscreen deliberately has no button here; its
-                // exit is promoted to the top of the menu sheet. The
-                // staged shrink decision may also hide this button, in
-                // which case the menu top carries the exit instead.
-                isManualFullscreen -> MapControlButton(
-                    iconRes = R.drawable.ic_home_fullscreen_exit,
-                    contentDescription = "フルスクリーンを解除",
-                    onClick = onExitFullscreen,
+            if (showFullscreenButton) {
+                // Shortcut only, shown when it fits; the menu tile is
+                // the always-available start/exit route.
+                MapControlButton(
+                    iconRes = if (isFullscreen) {
+                        R.drawable.ic_home_fullscreen_exit
+                    } else {
+                        R.drawable.ic_home_fullscreen
+                    },
+                    contentDescription = if (isFullscreen) {
+                        "フルスクリーンを解除"
+                    } else {
+                        "フルスクリーン表示"
+                    },
+                    onClick = if (isFullscreen) onExitFullscreen else onEnterFullscreen,
                     sizeDp = buttonSizeDp,
                 )
             }
@@ -2038,7 +2196,7 @@ private fun HomeScreenPreview() {
             uiState = HomeUiState(
                 nearbyStations = listOf(NearbyStation(sampleStation, 120.0)),
             ),
-            mapContent = { mod -> Surface(modifier = mod, tonalElevation = 1.dp) {} },
+            mapContent = { mod, _ -> Surface(modifier = mod, tonalElevation = 1.dp) {} },
             onStart = {}, onPause = {}, onResume = {}, onStop = {},
             onToggleLines = {}, onToggleDistanceCircles = {},
             onSetMapEngine = {}, onToggleShowArchived = {}, onToggleShowExtraClosed = {},

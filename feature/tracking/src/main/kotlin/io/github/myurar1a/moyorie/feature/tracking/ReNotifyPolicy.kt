@@ -38,6 +38,51 @@ enum class ReNotifyArmAction {
 object ReNotifyPolicy {
     const val MIN_MINUTES = 1
     const val MAX_MINUTES = 120
+    const val MIN_SECONDS = 1
+    const val MAX_SECONDS = 120 * 60
+
+    /** Fixed reminder interval clamped to 1s..120min (UX round 4). */
+    fun resolveFixedSeconds(rawSeconds: Int): Int =
+        rawSeconds.coerceIn(MIN_SECONDS, MAX_SECONDS)
+
+    fun isValidRandomRangeSeconds(minSeconds: Int, maxSeconds: Int): Boolean =
+        minSeconds >= MIN_SECONDS && maxSeconds > minSeconds &&
+            maxSeconds <= MAX_SECONDS
+
+    /** Clamps a random seconds range into a drawable min<max range. */
+    fun resolveRandomRangeSeconds(minSeconds: Int, maxSeconds: Int): IntRange {
+        val lower = minSeconds.coerceIn(MIN_SECONDS, MAX_SECONDS - 1)
+        val upper = maxSeconds.coerceIn(lower + 1, MAX_SECONDS)
+        return lower..upper
+    }
+
+    /** Next reminder interval in seconds, or null when OFF. */
+    fun nextDelaySeconds(
+        mode: ReNotifyMode,
+        fixedSeconds: Int,
+        randomMinSeconds: Int,
+        randomMaxSeconds: Int,
+        drawBounded: (bound: Int) -> Int,
+    ): Int? = when (mode) {
+        ReNotifyMode.OFF -> null
+        ReNotifyMode.FIXED -> resolveFixedSeconds(fixedSeconds)
+        ReNotifyMode.RANDOM -> {
+            val range = resolveRandomRangeSeconds(randomMinSeconds, randomMaxSeconds)
+            val span = range.last - range.first + 1
+            range.first + drawBounded(span).coerceIn(0, span - 1)
+        }
+    }
+
+    fun nextDelaySeconds(settings: AppSettings, random: Random): Int? {
+        val range = settings.reNotifyRandomSecondsResolved()
+        return nextDelaySeconds(
+            mode = settings.reNotifyMode,
+            fixedSeconds = settings.reNotifyFixedSecondsResolved(),
+            randomMinSeconds = range.first,
+            randomMaxSeconds = range.last,
+            drawBounded = { bound -> random.nextInt(bound) },
+        )
+    }
 
     /** Fixed interval clamped to the supported 1..120 minute range. */
     fun resolveFixedMinutes(rawMinutes: Int): Int =
@@ -118,12 +163,19 @@ object ReNotifyPolicy {
         pendingStationId: String?,
         pendingGeneration: Long?,
         currentGeneration: Long,
+        pendingSurvivedPause: Boolean = false,
     ): ReNotifyArmAction = when {
         mode == ReNotifyMode.OFF -> ReNotifyArmAction.CANCEL
+        // Station changed across a pause/resume: discard the old
+        // pending timer; the change notification takes priority and
+        // the fresh arm prevents a double firing.
         stationChanged -> ReNotifyArmAction.ARM
         pendingStationId == null || pendingGeneration == null -> ReNotifyArmAction.ARM
         pendingStationId != newStationId -> ReNotifyArmAction.ARM
-        pendingGeneration != currentGeneration -> ReNotifyArmAction.ARM
+        // A timer that kept running through the pause keeps its
+        // remaining time across the resume generation advance.
+        pendingGeneration != currentGeneration && !pendingSurvivedPause ->
+            ReNotifyArmAction.ARM
         else -> ReNotifyArmAction.KEEP
     }
 
@@ -141,9 +193,11 @@ object ReNotifyPolicy {
         currentNearestStationId: String?,
         pendingGeneration: Long,
         currentGeneration: Long,
+        isPaused: Boolean = false,
+        continueDuringPause: Boolean = false,
     ): Boolean =
         mode != ReNotifyMode.OFF &&
-            isRunning &&
+            (isRunning || (isPaused && continueDuringPause)) &&
             pendingGeneration == currentGeneration &&
             pendingStationId == currentNearestStationId
 

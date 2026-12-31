@@ -99,13 +99,13 @@ class SettingsRulesTest {
         assertEquals("なし", VibrationSpecText.summary(VibrationSpec(VibrationPattern.NONE)))
         assertEquals("2連", VibrationSpecText.summary(VibrationSpec(VibrationPattern.DOUBLE)))
         assertEquals(
-            "長い・×2回・間隔500ms・速度75%",
+            "長い・×2回・間隔500ms・速度x0.75",
             VibrationSpecText.summary(
-                VibrationSpec(VibrationPattern.LONG, repeatCount = 2, repeatGapMs = 500, timeScalePercent = 75),
+                VibrationSpec(VibrationPattern.LONG, repeatCount = 2, repeatGapMs = 500, speedMultiplierPercent = 75),
             ),
         )
         assertEquals("指定駅接近", VibrationSpecText.eventName(VibrationEvent.TARGET_APPROACH))
-        assertEquals("再通知", VibrationSpecText.eventName(VibrationEvent.RE_NOTIFY))
+        assertEquals("リマインダ通知", VibrationSpecText.eventName(VibrationEvent.RE_NOTIFY))
     }
 
     @Test

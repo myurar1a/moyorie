@@ -49,14 +49,14 @@ fun StationPinColorModeSheet(
 @Composable
 fun AccessedFillColorSheet(
     initialColorHex: String,
-    initialOpacity: Float,
+    initialOpacityPercent: Int,
     onColorChange: (String) -> Unit,
-    onOpacityChange: (Float) -> Unit,
+    onOpacityChange: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     CoreUiAccessedFillColorSheet(
         colorHex = initialColorHex,
-        opacity = initialOpacity,
+        opacityPercent = initialOpacityPercent,
         onColorChange = onColorChange,
         onOpacityChange = onOpacityChange,
         onDismiss = onDismiss,

@@ -4,7 +4,10 @@ import android.content.Context
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -35,8 +40,10 @@ import androidx.core.content.ContextCompat
 import io.github.myurar1a.moyorie.core.model.AppSettings
 import io.github.myurar1a.moyorie.core.model.VibrationEvent
 import io.github.myurar1a.moyorie.core.model.VibrationPattern
+import io.github.myurar1a.moyorie.core.model.VibrationPreset
 import io.github.myurar1a.moyorie.core.model.VibrationSpec
 import io.github.myurar1a.moyorie.core.model.VibrationWaveform
+import io.github.myurar1a.moyorie.core.ui.PresetNumericField
 import io.github.myurar1a.moyorie.core.ui.SettingEnumChipRow
 import io.github.myurar1a.moyorie.core.ui.SettingSwitchRow
 
@@ -50,15 +57,17 @@ import io.github.myurar1a.moyorie.core.ui.SettingSwitchRow
  */
 object VibrationTestPlayer {
     fun play(context: Context, spec: VibrationSpec): Boolean {
-        val timings = VibrationWaveform.timings(spec) ?: return false
         return runCatching {
             val vibrator = ContextCompat.getSystemService(context, VibratorManager::class.java)
                 ?.defaultVibrator ?: return@runCatching false
             if (!vibrator.hasVibrator()) return@runCatching false
+            val effective = VibrationWaveform.effectiveSpec(spec, vibrator.hasAmplitudeControl())
+            val timings = VibrationWaveform.timings(effective) ?: return@runCatching false
             val effect = if (vibrator.hasAmplitudeControl()) {
-                val amplitudes = IntArray(timings.size) { i ->
-                    if (i % 2 == 1) VibrationEffect.DEFAULT_AMPLITUDE else 0
-                }
+                val amplitudes = VibrationWaveform.amplitudes(
+                    effective,
+                    VibrationEffect.DEFAULT_AMPLITUDE,
+                ) ?: return@runCatching false
                 VibrationEffect.createWaveform(timings, amplitudes, -1)
             } else {
                 VibrationEffect.createWaveform(timings, -1)
@@ -80,7 +89,7 @@ object VibrationSpecText {
         VibrationEvent.YELLOW_NEW -> "黄新（今月初アクセス候補）"
         VibrationEvent.TODAY_NEW -> "今日新（今日初アクセス候補）"
         VibrationEvent.NEAREST_CHANGE -> "最寄駅変更"
-        VibrationEvent.RE_NOTIFY -> "再通知"
+        VibrationEvent.RE_NOTIFY -> "リマインダ通知"
     }
 
     fun patternName(pattern: VibrationPattern): String = when (pattern) {
@@ -92,22 +101,41 @@ object VibrationSpecText {
         VibrationPattern.REPEAT -> "短い"
     }
 
-    /** e.g. "2連 ×2回・間隔300ms・速度100%"; NONE collapses to "なし". */
+    fun presetName(preset: VibrationPreset): String = when (preset) {
+        VibrationPreset.RISE -> "上昇"
+        VibrationPreset.FALL -> "下降"
+        VibrationPreset.HEARTBEAT -> "心拍"
+        VibrationPreset.WAVE -> "波"
+        VibrationPreset.KNOCK -> "ノック"
+        VibrationPreset.GENTLE -> "そっと"
+    }
+
+    /** Speed multiplier label, e.g. 125 -> "x1.25" (larger = faster). */
+    fun speedLabel(speedPercent: Int): String {
+        val text = "%.2f".format(speedPercent / 100.0).trimEnd('0').trimEnd('.')
+        return "x$text"
+    }
+
+    /** e.g. "2連 ×2回・間隔300ms・速度x1.25"; NONE collapses to "なし". */
     fun summary(spec: VibrationSpec): String {
         val s = spec.sanitized()
-        if (s.pattern == VibrationPattern.NONE) return "なし"
-        val parts = mutableListOf(patternName(s.pattern))
+        if (s.preset == null && s.pattern == VibrationPattern.NONE) return "なし"
+        val parts = mutableListOf(
+            s.preset?.let { presetName(it) } ?: patternName(s.pattern),
+        )
         if (s.repeatCount > 1) {
             parts += "×${s.repeatCount}回"
             parts += "間隔${s.repeatGapMs}ms"
         }
-        if (s.timeScalePercent != 100) parts += "速度${s.timeScalePercent}%"
+        if (s.speedPercent() != 100) parts += "速度${speedLabel(s.speedPercent())}"
         return parts.joinToString("・")
     }
 }
 
-private val GAP_CHIPS_MS = listOf(150, 300, 500, 800)
-private val SPEED_CHIPS_PERCENT = listOf(50, 75, 100, 150, 200)
+// Five gap choices: always rendered as chips (never the segmented
+// control), so the row does not change shape with the option count.
+private val GAP_CHIPS_MS = listOf(150, 300, 450, 600, 800)
+private val SPEED_STEPS_PERCENT = listOf(50, 75, 100, 125, 150, 175, 200)
 
 /**
  * Vibration detail screen content: master switch, common-spec editor,
@@ -149,7 +177,7 @@ fun VibrationSettingsContent(
     )
     OutlinedButton(
         onClick = { VibrationTestPlayer.play(context, s.resolvedVibrationCommon()) },
-        enabled = s.resolvedVibrationCommon().pattern != VibrationPattern.NONE,
+        enabled = s.resolvedVibrationCommon().let { it.preset != null || it.pattern != VibrationPattern.NONE },
     ) { Text("共通設定をテスト再生") }
 
     HorizontalDivider()
@@ -198,7 +226,7 @@ fun VibrationSettingsContent(
                     }
                     OutlinedButton(
                         onClick = { VibrationTestPlayer.play(context, resolved) },
-                        enabled = resolved.pattern != VibrationPattern.NONE,
+                        enabled = resolved.preset != null || resolved.pattern != VibrationPattern.NONE,
                     ) { Text("テスト再生") }
                     Icon(
                         painter = painterResource(R.drawable.ic_settings_chevron_down),
@@ -240,7 +268,7 @@ fun VibrationSettingsContent(
     }
 }
 
-/** Pattern / repeat count / gap / speed editor for one spec. */
+/** Pattern/preset / repeat count / gap / speed editor for one spec. */
 @Composable
 private fun VibrationSpecEditor(
     spec: VibrationSpec,
@@ -248,19 +276,52 @@ private fun VibrationSpecEditor(
     onSpecChange: (VibrationSpec) -> Unit,
 ) {
     val s = spec.sanitized()
+    val context = LocalContext.current
+    // Existing patterns plus a "プリセット" entry; choosing it reveals
+    // the amplitude-preset choices below (and test-plays the choice).
     SettingEnumChipRow(
         title = "パターン",
         options = listOf(
-            VibrationPattern.SHORT,
-            VibrationPattern.DOUBLE,
-            VibrationPattern.LONG,
-            VibrationPattern.TRIPLE,
-            VibrationPattern.NONE,
-        ).map { it to VibrationSpecText.patternName(it) },
-        selected = s.pattern,
+            "SHORT" to "短い",
+            "DOUBLE" to "2連",
+            "LONG" to "長い",
+            "TRIPLE" to "3連",
+            "NONE" to "なし",
+            "PRESET" to "プリセット",
+        ),
+        selected = if (s.preset != null) "PRESET" else s.pattern.name,
         enabled = enabled,
-    ) { pattern -> onSpecChange(s.copy(pattern = pattern)) }
-    if (s.pattern != VibrationPattern.NONE) {
+    ) { choice ->
+        if (choice == "PRESET") {
+            val next = s.copy(preset = s.preset ?: VibrationPreset.RISE)
+            onSpecChange(next)
+            VibrationTestPlayer.play(context, next)
+        } else {
+            onSpecChange(
+                s.copy(
+                    preset = null,
+                    pattern = VibrationPattern.valueOf(choice),
+                ),
+            )
+        }
+    }
+    if (s.preset != null) {
+        SettingEnumChipRow(
+            title = "プリセット（振幅カーブ）",
+            options = VibrationPreset.entries.map {
+                it to VibrationSpecText.presetName(it)
+            },
+            selected = s.preset,
+            enabled = enabled,
+        ) { preset ->
+            val next = s.copy(preset = preset)
+            onSpecChange(next)
+            // Test-play on selection so the curve can be felt at once.
+            VibrationTestPlayer.play(context, next)
+        }
+    }
+    if (s.preset != null || s.pattern != VibrationPattern.NONE) {
+        VibrationWaveformPreview(spec = s)
         SettingEnumChipRow(
             title = "回数",
             options = (1..5).map { it to "${it}回" },
@@ -276,14 +337,70 @@ private fun VibrationSpecEditor(
                 enabled = enabled,
             ) { gap -> onSpecChange(s.copy(repeatGapMs = gap)) }
         }
-        SettingEnumChipRow(
+        PresetNumericField(
             title = "速度",
-            options = SPEED_CHIPS_PERCENT.map { it to "${it}%" },
-            selected = SPEED_CHIPS_PERCENT.minByOrNull {
-                kotlin.math.abs(it - s.timeScalePercent)
-            } ?: 100,
+            description = "倍率が大きいほど速く（短く）なります。",
+            value = s.speedPercent(),
+            presets = SPEED_STEPS_PERCENT,
+            format = { VibrationSpecText.speedLabel(it) },
+            customRange = 50f..200f,
+            toFloat = { it.toFloat() },
+            fromFloat = { kotlin.math.round(it).toInt() },
+            parseInput = { input ->
+                input.trim().removePrefix("x").toDoubleOrNull()
+                    ?.let { kotlin.math.round(it * 100).toInt() }
+            },
+            inputText = { (it / 100.0).toString() },
+            inputLabel = "カスタム値（倍率）",
             enabled = enabled,
-        ) { speed -> onSpecChange(s.copy(timeScalePercent = speed)) }
+            snapStep = 5f,
+            onValueChange = { speed ->
+                onSpecChange(s.copy(speedMultiplierPercent = speed.coerceIn(50, 200)))
+            },
+        )
+    }
+}
+
+/** Final-waveform preview: segment widths = durations, heights = amplitudes. */
+@Composable
+private fun VibrationWaveformPreview(spec: VibrationSpec) {
+    val timings = VibrationWaveform.timings(spec) ?: return
+    val amplitudes = VibrationWaveform.amplitudes(spec) ?: return
+    val barColor = MaterialTheme.colorScheme.primary
+    val axisColor = MaterialTheme.colorScheme.outlineVariant
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "波形プレビュー（${VibrationWaveform.totalDurationMs(timings)}ms）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+        ) {
+            val total = timings.sum().toFloat().coerceAtLeast(1f)
+            drawLine(
+                color = axisColor,
+                start = Offset(0f, size.height - 1f),
+                end = Offset(size.width, size.height - 1f),
+                strokeWidth = 2f,
+            )
+            var x = 0f
+            for (i in timings.indices) {
+                val w = timings[i] / total * size.width
+                val amplitude = amplitudes.getOrElse(i) { 0 }
+                if (amplitude > 0 && w > 0f) {
+                    val h = amplitude / 255f * (size.height - 4f)
+                    drawRect(
+                        color = barColor,
+                        topLeft = Offset(x, size.height - h),
+                        size = Size(w.coerceAtLeast(2f), h),
+                    )
+                }
+                x += w
+            }
+        }
     }
 }
 

@@ -178,6 +178,8 @@ object TrackingNotifications {
         distinctAccessNotification: Boolean,
         silent: Boolean,
         elapsedMinutes: Long,
+        // Fired while paused (position not updated since the pause).
+        isPaused: Boolean = false,
         // Classification re-evaluated at timer fire time (month/day
         // boundary crossed while staying badges 黄新/今日新).
         newStationState: NewStationState? = null,
@@ -187,16 +189,77 @@ object TrackingNotifications {
         val badge = badgeLabel(isAccessed, newStationState)
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("${nearest.station.name}（再通知・$badge）")
+            .setContentTitle("${nearest.station.name}（リマインダ通知・$badge）")
             .setContentText(
                 "${nearest.station.primaryLineName} / ${formatDistance(nearest.displayDistanceMeters)}" +
-                    "・最寄駅になってから約${elapsedMinutes.coerceAtLeast(1L)}分",
+                    "・最寄駅になってから約${elapsedMinutes.coerceAtLeast(1L)}分" +
+                    if (isPaused) "（一時停止中・位置未更新）" else "",
             )
             .setAutoCancel(true)
             .setSilent(silent)
             .apply { appContentIntent(context)?.let { setContentIntent(it) } }
             .build()
         notifySafely(context, NOTIFICATION_ID_STATION, notification)
+    }
+
+    /**
+     * Paused movement detected, prompt mode: same station-notification
+     * ID as the reminder, so the two replace each other instead of
+     * stacking (unified pause loop, UX round 4).
+     */
+    fun postMovementPromptNotification(
+        context: Context,
+        nearest: NearbyStation?,
+        silent: Boolean,
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+        val title = nearest?.let { "移動を検知しました: ${it.station.name}" }
+            ?: "移動を検知しました"
+        val notification = NotificationCompat.Builder(context, CHANNEL_UNACCESSED)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle(title)
+            .setContentText("一時停止中に移動したようです。測位を再開しますか？")
+            .setAutoCancel(true)
+            .setSilent(silent)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
+            .addAction(
+                0,
+                "再開する",
+                servicePendingIntent(context, TrackingForegroundService.ACTION_RESUME, 204),
+            )
+            .addAction(
+                0,
+                "このまま一時停止",
+                servicePendingIntent(
+                    context,
+                    TrackingForegroundService.ACTION_DISMISS_MOVEMENT_PROMPT,
+                    205,
+                ),
+            )
+            .build()
+        notifySafely(context, NOTIFICATION_ID_STATION, notification)
+    }
+
+    /** Auto-resume notice; replaces the prompt/reminder (same ID). */
+    fun postMovementResumedNotification(context: Context, silent: Boolean) {
+        if (!canPostNotifications(context)) return
+        ensureChannels(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_SYSTEM_ALERTS)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("移動を検知して再開しました")
+            .setContentText("一時停止中の移動を検知したため、測位を自動で再開しました。")
+            .setAutoCancel(true)
+            .setSilent(silent)
+            .apply { appContentIntent(context)?.let { setContentIntent(it) } }
+            .build()
+        notifySafely(context, NOTIFICATION_ID_STATION, notification)
+    }
+
+    fun cancelStationNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_STATION)
+        }
     }
 
     fun postTargetAlertNotification(

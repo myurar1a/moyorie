@@ -155,12 +155,19 @@ data class MapOverlayPayload(
     /** Accessed-area (Voronoi cell) fill; boundary emphasis marks nearest/selected. */
     val voronoiAccessedFillEnabled: Boolean = false,
     val voronoiAccessedFillColorHex: String = "#43A047",
-    val voronoiAccessedFillOpacity: Float = 0.18f,
+    val voronoiAccessedFillOpacity: Float = 0.30f,
     /**
      * Accessed station ids intersecting the rendered cells. Empty when the
      * fill is off, so access changes do not churn the payload diff then.
      */
     val accessedStationIds: Set<String> = emptySet(),
+    /**
+     * Top viewport padding in px (bottom edge of the top status bar).
+     * Renderers apply it via the SDK padding API so the camera centre
+     * sits midway between the bar's bottom edge and the screen bottom
+     * (UX round 4). 0 = no obstruction (wide landscape side panel).
+     */
+    val viewportTopPaddingPx: Int = 0,
 ) {
     /** Game cells, falling back to legacy [voronoiCells] on the judgment side. */
     val effectiveGameVoronoiCells: List<VoronoiCell>

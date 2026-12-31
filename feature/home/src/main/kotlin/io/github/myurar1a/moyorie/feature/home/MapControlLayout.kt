@@ -1,33 +1,35 @@
 package io.github.myurar1a.moyorie.feature.home
 
-/** Where the two map-control clusters go for one geometry snapshot. */
+/** Where the map-control clusters go for one geometry snapshot. */
 data class MapControlLayoutDecision(
-    /** True: top cluster (menu / layers / compass / clear-track) at top-start. */
-    val topClusterAtStart: Boolean,
+    /**
+     * Legacy field kept for call-site compatibility; always false since
+     * UX round 4 (menu is fixed top-start, layers/compass top-end).
+     */
+    val topClusterAtStart: Boolean = false,
     /** False: bottom-end cluster (zoom / my-location / fullscreen) hidden. */
     val showBottomCluster: Boolean,
+    /** False: only the bottom fullscreen shortcut is dropped (menu route remains). */
+    val showFullscreenButton: Boolean = true,
 )
 
 /**
- * Pure collision prediction for the map-control clusters (UX round 2).
+ * Pure collision prediction for the map-control clusters (UX round 4).
  *
- * Coordinates are dp in the map area, origin top-start. The caller passes
- * the *current* drawer height (mid-drag included), not the settled stage,
- * so clusters react while the drawer is still moving.
+ * The menu button is always fixed at top-start and the layers/compass
+ * cluster at top-end, so nothing moves sideways any more. The only
+ * question is whether the bottom-end cluster (zoom / my-location /
+ * fullscreen shortcut), riding on top of the drawer, actually overlaps
+ * the top-end cluster or the full-width top bar at its real size:
  *
- * Rules, in order:
  * 1. Drawer at (or within [EXPAND_EPSILON_DP] of) its expanded height:
- *    the bottom cluster is hidden; it would sit on top of the drawer list.
- * 2. Multi-window (split / freeform / bubble): the top cluster always
- *    moves to top-start, whatever the geometry says.
- * 3. Otherwise, if the bottom cluster (rising with the drawer, or in a
- *    short window) would overlap the top cluster on the end side, the top
- *    cluster moves to top-start.
- * 4. If the bottom cluster would still overlap something after that move
- *    — the full-width top obstruction (status card / fullscreen bar), or
- *    the moved top cluster itself in a very narrow window — the bottom
- *    cluster is hidden. It is always the last thing to disappear: moving
- *    the top cluster is tried first.
+ *    the bottom cluster is hidden; it would sit on the drawer list.
+ * 2. Otherwise the bottom cluster shows until its top edge would cross
+ *    the top-end cluster's bottom edge (plus [MIN_GAP_DP]) or the top
+ *    bar's bottom edge. No conservative whole-cluster subtraction: the
+ *    caller passes the real heights of what is actually on the end side.
+ * 3. If only the fullscreen shortcut makes it overflow, that button
+ *    alone is dropped; the menu tile remains the route to fullscreen.
  */
 object MapControlLayoutLogic {
 
@@ -52,16 +54,18 @@ object MapControlLayoutLogic {
         }
 
     /**
-     * @param topClusterTopDp distance from the map top to the top cluster.
-     * @param bottomClusterBottomMarginDp distance from the container bottom
-     *   to the bottom cluster, excluding the drawer height itself (the
-     *   cluster rides on top of the drawer).
-     * @param drawerVisibleHeightDp current visible drawer height, 0 when
-     *   the drawer is not shown.
-     * @param drawerExpandedHeightDp expanded drawer height, 0 when the
-     *   drawer is not shown (disables rule 1).
+     * @param topClusterTopDp distance from the map top to the top-end
+     *   cluster (layers/compass only; the menu is on the start side).
+     * @param bottomClusterBottomMarginDp distance from the container
+     *   bottom to the bottom cluster, excluding the drawer height.
+     * @param drawerVisibleHeightDp current visible drawer height.
+     * @param drawerExpandedHeightDp expanded drawer height (0 disables
+     *   the expanded rule).
      * @param topObstructionBottomDp bottom edge of the full-width top
-     *   obstruction (status card / fullscreen bar), 0 when there is none.
+     *   bar, 0 when there is none.
+     * @param bottomClusterHeightWithoutFullscreenDp bottom cluster height
+     *   with the fullscreen shortcut removed; defaults to the full
+     *   height (shortcut never dropped separately).
      */
     fun decide(
         containerWidthDp: Float,
@@ -74,43 +78,40 @@ object MapControlLayoutLogic {
         drawerVisibleHeightDp: Float,
         drawerExpandedHeightDp: Float,
         topObstructionBottomDp: Float,
+        bottomClusterHeightWithoutFullscreenDp: Float = bottomClusterHeightDp,
     ): MapControlLayoutDecision {
-        val topClusterBottomDp = topClusterTopDp + topClusterHeightDp
-        val bottomClusterBottomDp =
-            containerHeightDp - drawerVisibleHeightDp - bottomClusterBottomMarginDp
-        val bottomClusterTopDp = bottomClusterBottomDp - bottomClusterHeightDp
-
         val drawerExpanded = drawerExpandedHeightDp > 0f &&
             drawerVisibleHeightDp >= drawerExpandedHeightDp - EXPAND_EPSILON_DP
-
-        // Vertical overlap between the two clusters if both stay on the
-        // end side (they share the same x range there).
-        val clustersOverlapVertically =
-            bottomClusterTopDp < topClusterBottomDp + MIN_GAP_DP &&
-                bottomClusterBottomDp > topClusterTopDp - MIN_GAP_DP
-
-        val topClusterAtStart = inMultiWindow || clustersOverlapVertically
-
         if (drawerExpanded) {
             return MapControlLayoutDecision(
-                topClusterAtStart = topClusterAtStart,
                 showBottomCluster = false,
+                showFullscreenButton = false,
             )
         }
-
-        // After moving the top cluster to the start side it can still
-        // overlap the bottom cluster horizontally in a narrow window.
-        val movedTopOverlapsBottom = topClusterAtStart && clustersOverlapVertically &&
-            EDGE_MARGIN_DP + BUTTON_SIZE_DP + MIN_GAP_DP >
-            containerWidthDp - EDGE_MARGIN_DP - BUTTON_SIZE_DP
-
-        val bottomOverlapsTopObstruction = topObstructionBottomDp > 0f &&
-            bottomClusterTopDp < topObstructionBottomDp + MIN_GAP_DP
-
-        return MapControlLayoutDecision(
-            topClusterAtStart = topClusterAtStart,
-            showBottomCluster = !movedTopOverlapsBottom && !bottomOverlapsTopObstruction,
-        )
+        val bottomClusterBottomDp =
+            containerHeightDp - drawerVisibleHeightDp - bottomClusterBottomMarginDp
+        val clearTopDp = maxOf(
+            topClusterTopDp + topClusterHeightDp,
+            topObstructionBottomDp,
+        ) + MIN_GAP_DP
+        fun fits(heightDp: Float): Boolean =
+            bottomClusterBottomDp - heightDp >= clearTopDp
+        return when {
+            fits(bottomClusterHeightDp) -> MapControlLayoutDecision(
+                showBottomCluster = true,
+                showFullscreenButton = true,
+            )
+            bottomClusterHeightWithoutFullscreenDp < bottomClusterHeightDp &&
+                fits(bottomClusterHeightWithoutFullscreenDp) ->
+                MapControlLayoutDecision(
+                    showBottomCluster = true,
+                    showFullscreenButton = false,
+                )
+            else -> MapControlLayoutDecision(
+                showBottomCluster = false,
+                showFullscreenButton = false,
+            )
+        }
     }
 }
 
@@ -121,23 +122,21 @@ data class FullscreenButtonDecision(
     val showFullscreenButton: Boolean,
     val showZoomButtons: Boolean,
     val showMyLocationButton: Boolean,
-    /**
-     * True when the bottom fullscreen-exit button had to be hidden, so
-     * the exit action is promoted to the top of the menu sheet instead.
-     */
-    val exitPromotedToMenuTop: Boolean,
 )
 
 /**
  * Pure staged shrink/hide decision for the bottom control cluster in
  * fullscreen (UX round 3). Buttons start at 42dp, shrink to 36dp, then
  * hide in the order fullscreen -> zoom -> my-location. The menu button
- * (top cluster) is never hidden by this logic; when the exit button is
- * hidden the caller promotes "フルスクリーン解除" to the menu top.
+ * (top-start) is never hidden by this logic; the fullscreen tile in
+ * the menu (fixed position, start/exit toggle) is always available, so
+ * the bottom button is only a shortcut shown when it actually fits
+ * (UX round 4: no menu promotion logic).
  *
- * The caller passes the vertical space available to the bottom cluster
- * at each button size (the top cluster shrinks with the same size, so
- * the available space differs slightly between the two).
+ * The caller passes the vertical space actually available to the
+ * bottom cluster at each button size: container height minus the top
+ * bar, the real top-end cluster height at that size, gaps and the
+ * bottom margin. Nothing else is subtracted.
  */
 object FullscreenButtonLayoutLogic {
 
@@ -153,11 +152,9 @@ object FullscreenButtonLayoutLogic {
         }
 
     /**
-     * @param hasFullscreenButton a fullscreen enter/exit button belongs
-     *   in the bottom cluster (manual fullscreen exit; auto fullscreen
-     *   has none there to begin with).
-     * @param fullscreenButtonIsExit that button exits fullscreen, so
-     *   hiding it must promote the exit action to the menu top.
+     * @param hasFullscreenButton a fullscreen enter/exit shortcut
+     *   belongs in the bottom cluster.
+     * @param fullscreenButtonIsExit legacy, ignored (kept for callers).
      */
     fun decide(
         availableHeightAt42Dp: Float,
@@ -190,10 +187,7 @@ object FullscreenButtonLayoutLogic {
                     buttonSizeDp = stage.sizeDp,
                     showFullscreenButton = showFullscreen,
                     showZoomButtons = showZoom,
-                    showMyLocationButton = stage.showMyLocation,
-                    exitPromotedToMenuTop = hasFullscreenButton &&
-                        fullscreenButtonIsExit && !showFullscreen,
-                )
+                    showMyLocationButton = stage.showMyLocation)
             }
         }
         // Even an empty cluster "does not fit" (negative space): hide all
@@ -202,9 +196,7 @@ object FullscreenButtonLayoutLogic {
             buttonSizeDp = FULLSCREEN_BUTTON_SIZE_SMALL_DP,
             showFullscreenButton = false,
             showZoomButtons = false,
-            showMyLocationButton = false,
-            exitPromotedToMenuTop = hasFullscreenButton && fullscreenButtonIsExit,
-        )
+            showMyLocationButton = false)
     }
 
     private data class Stage(

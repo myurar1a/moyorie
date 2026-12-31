@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -30,6 +31,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +85,7 @@ import io.github.myurar1a.moyorie.core.model.TrackingState
 import io.github.myurar1a.moyorie.feature.home.FullscreenEnvironment
 import io.github.myurar1a.moyorie.feature.home.FullscreenState
 import io.github.myurar1a.moyorie.feature.home.HomeScreen
+import io.github.myurar1a.moyorie.feature.home.TopBarAppearanceLogic
 import io.github.myurar1a.moyorie.feature.home.HomeViewModel
 import io.github.myurar1a.moyorie.feature.records.RecordsScreen
 import io.github.myurar1a.moyorie.feature.records.RecordsViewModel
@@ -156,6 +163,18 @@ class MainActivity : ComponentActivity() {
                         SystemBarStyle.light(transparent, transparent)
                     },
                 )
+            }
+
+            // Keep-screen-on (UX round 4): only while Running and the
+            // setting is ON, on every tab; pause/stop clears the flag.
+            val keepScreenOn = settingsState.settings.keepScreenOnWhileTracking &&
+                homeState.tracking.trackingState == TrackingState.Running
+            LaunchedEffect(keepScreenOn) {
+                if (keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
 
             var showOnboarding by rememberSaveable { mutableStateOf(!OnboardingPrefs.isCompleted(this@MainActivity)) }
@@ -334,33 +353,8 @@ class MainActivity : ComponentActivity() {
                     if (tab == TopTab.SETTINGS) settingsVm.refreshSystemState()
                 }
 
-                NavigationSuiteScaffold(
-                    layoutType = if (isFullscreen) {
-                        NavigationSuiteType.None
-                    } else {
-                        NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(
-                            currentWindowAdaptiveInfo(),
-                        )
-                    },
-                    navigationSuiteItems = {
-                        TopTab.entries.forEach { tab ->
-                            item(
-                                selected = currentRoute == tab.route,
-                                onClick = {
-                                    // Fullscreen continues across tabs.
-                                    navigateToTab(tab)
-                                },
-                                icon = {
-                                    Icon(
-                                        painter = painterResource(tab.iconRes),
-                                        contentDescription = tab.label,
-                                    )
-                                },
-                                label = { Text(tab.label) },
-                            )
-                        }
-                    },
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                  Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                   Column(modifier = Modifier.fillMaxSize()) {
                     if (isFullscreen && currentRoute != TopTab.HOME.route) {
                         FullscreenThinBar(
@@ -375,6 +369,7 @@ class MainActivity : ComponentActivity() {
                                 TrackingState.Running -> "測位中 ・ 最寄り駅を探索中"
                             },
                             onOpenMenu = { showFullscreenMenu = true },
+                            settings = settingsState.settings,
                         )
                     }
                     NavHost(
@@ -600,6 +595,75 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                   }
+                  }
+                  if (!isFullscreen) {
+                    // Self-implemented low navigation bar (UX round 4):
+                    // configurable height (default 48dp, labels off by
+                    // default), one step (8dp) lower in multi-window.
+                    val navHeightDp = (settingsState.settings.navigationBarHeightDp
+                        .coerceIn(36, 80) - if (inMultiWindowMode) 8 else 0)
+                        .coerceAtLeast(36)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .height(navHeightDp.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TopTab.entries.forEach { tab ->
+                                val selected = currentRoute == tab.route
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clickable { navigateToTab(tab) }
+                                        .padding(vertical = 2.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                if (selected) {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                } else {
+                                                    androidx.compose.ui.graphics.Color.Transparent
+                                                },
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(tab.iconRes),
+                                            contentDescription = tab.label,
+                                            tint = if (selected) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                    if (settingsState.settings.navigationBarShowLabels) {
+                                        Text(
+                                            tab.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                  }
                 }
 
                 if (showFullscreenMenu && isFullscreen) {
@@ -673,14 +737,24 @@ class MainActivity : ComponentActivity() {
 private fun FullscreenThinBar(
     nearestLabel: String,
     onOpenMenu: () -> Unit,
+    settings: io.github.myurar1a.moyorie.core.model.AppSettings =
+        io.github.myurar1a.moyorie.core.model.AppSettings(),
 ) {
+    // Same top-bar appearance set as the explore bars (UX round 4);
+    // menu button at top-start like everywhere else.
+    val appearance = TopBarAppearanceLogic.resolve(
+        settings = settings,
+        themeBackground = MaterialTheme.colorScheme.surface,
+        themeContent = MaterialTheme.colorScheme.onSurface,
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        color = appearance.background,
+        contentColor = appearance.content,
         tonalElevation = 4.dp,
         shadowElevation = 4.dp,
     ) {
@@ -691,20 +765,28 @@ private fun FullscreenThinBar(
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = nearestLabel,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = onOpenMenu, modifier = Modifier.size(36.dp)) {
+            IconButton(
+                onClick = onOpenMenu,
+                modifier = Modifier
+                    .size(36.dp)
+                    .background(
+                        appearance.content.copy(alpha = appearance.iconScrimAlpha),
+                        CircleShape,
+                    ),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_app_menu),
                     contentDescription = "メニュー",
                     modifier = Modifier.size(22.dp),
                 )
             }
+            Text(
+                text = nearestLabel,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 6.dp),
+            )
         }
     }
 }
@@ -721,7 +803,7 @@ private data class FullscreenMenuTile(
  * so the exit tile is promoted to the top. Station search navigates to
  * the explore tab and opens its search sheet; fullscreen continues.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullscreenMenuSheet(
     onDismiss: () -> Unit,
@@ -731,21 +813,34 @@ private fun FullscreenMenuSheet(
 ) {
     // Back closes the sheet before the fullscreen-exit handler runs.
     BackHandler(enabled = true) { onDismiss() }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    // Tiles only, no title, thin custom handle, fixed 3-column grid
+    // (UX round 4; same shape as the explore menu).
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outlineVariant),
+                )
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("メニュー", style = MaterialTheme.typography.titleMedium)
             val tiles = listOf(
-                FullscreenMenuTile(
-                    R.drawable.ic_app_fullscreen_exit,
-                    "フルスクリーン解除",
-                    onExitFullscreen,
-                ),
                 FullscreenMenuTile(R.drawable.ic_tab_explore, "探索") {
                     onNavigateTab(TopTab.HOME)
                 },
@@ -756,37 +851,43 @@ private fun FullscreenMenuSheet(
                     onNavigateTab(TopTab.SETTINGS)
                 },
                 FullscreenMenuTile(R.drawable.ic_app_search, "駅検索", onOpenSearch),
+                FullscreenMenuTile(
+                    R.drawable.ic_app_fullscreen_exit,
+                    "フルスクリーン解除",
+                    onExitFullscreen,
+                ),
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                tiles.forEach { tile ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .width(104.dp)
-                            .clickable(onClick = tile.onClick)
-                            .semantics { role = Role.Button },
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+            tiles.chunked(3).forEach { rowTiles ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rowTiles.forEach { tile ->
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(onClick = tile.onClick)
+                                .semantics { role = Role.Button },
                         ) {
-                            Icon(
-                                painter = painterResource(tile.iconRes),
-                                contentDescription = null,
-                                modifier = Modifier.size(28.dp),
-                            )
-                            Text(
-                                tile.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
+                            Column(
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(tile.iconRes),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    tile.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
+                    repeat(3 - rowTiles.size) { Box(modifier = Modifier.weight(1f)) }
                 }
             }
             Box(modifier = Modifier.height(16.dp))
